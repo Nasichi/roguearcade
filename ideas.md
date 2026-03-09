@@ -28,3 +28,8 @@ all other items (helmets, armor, legs etc.) are lost upon death. but can also be
 
 This is just a rough first draft, the implementation should be modular and extendible, so different items, attacks and enemies can be added easily later on.
 
+
+# Next steps v2
+
+- items should not be overwritten when selecting them again
+- graphic addons?
