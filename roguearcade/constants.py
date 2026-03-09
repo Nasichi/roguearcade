@@ -17,7 +17,7 @@ PLAYER_COLOR = (50, 180, 80)  # green
 
 # Sword defaults
 SWORD_BASE_DAMAGE = 10
-SWORD_BASE_RANGE = 50
+SWORD_BASE_RANGE = 100
 SWORD_BASE_ARC = 90  # degrees
 SWORD_SWING_DURATION = 0.25  # seconds
 

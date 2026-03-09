@@ -245,13 +245,20 @@ class GameView(arcade.View):
         if self.upgrade_open:
             return
         if button == arcade.MOUSE_BUTTON_LEFT:
-            self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
+            # Convert screen click to world coords
+            if self.camera is not None:
+                wx = x + self.camera.position.x - SCREEN_WIDTH / 2
+                wy = y + self.camera.position.y - SCREEN_HEIGHT / 2
+            else:
+                wx, wy = self.mouse_world_x, self.mouse_world_y
+            self.player.start_attack(wx, wy)
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
         if self.camera is not None:
             # Convert screen coords to world coords
-            self.mouse_world_x = x + self.camera.left
-            self.mouse_world_y = y + self.camera.bottom
+            # camera.position is the center of the view
+            self.mouse_world_x = x + self.camera.position.x - SCREEN_WIDTH / 2
+            self.mouse_world_y = y + self.camera.position.y - SCREEN_HEIGHT / 2
 
     # ------------------------------------------------------------------
     # Upgrade menu input
@@ -426,18 +433,22 @@ class GameView(arcade.View):
         cam = self.camera
         if cam is None:
             return
-        left = int(cam.left // spacing) * spacing
-        bottom = int(cam.bottom // spacing) * spacing
+        # Compute visible world bounds from camera center
+        view_left = cam.position.x - SCREEN_WIDTH / 2
+        view_bottom = cam.position.y - SCREEN_HEIGHT / 2
+        view_right = cam.position.x + SCREEN_WIDTH / 2
+        view_top = cam.position.y + SCREEN_HEIGHT / 2
 
-        for gx in range(left, int(cam.left + SCREEN_WIDTH) + spacing, spacing):
-            arcade.draw_line(
-                gx, cam.bottom, gx, cam.bottom + SCREEN_HEIGHT, (50, 50, 60), 1
-            )
-        for gy in range(bottom, int(cam.bottom + SCREEN_HEIGHT) + spacing, spacing):
-            arcade.draw_line(cam.left, gy, cam.left + SCREEN_WIDTH, gy, (50, 50, 60), 1)
+        left = int(view_left // spacing) * spacing
+        bottom = int(view_bottom // spacing) * spacing
+
+        for gx in range(left, int(view_right) + spacing, spacing):
+            arcade.draw_line(gx, view_bottom, gx, view_top, (50, 50, 60), 1)
+        for gy in range(bottom, int(view_top) + spacing, spacing):
+            arcade.draw_line(view_left, gy, view_right, gy, (50, 50, 60), 1)
 
         # Draw origin crosshair (spawn)
-        if abs(cam.left) < SCREEN_WIDTH and abs(cam.bottom) < SCREEN_HEIGHT:
+        if view_left < 20 and view_right > -20 and view_bottom < 20 and view_top > -20:
             arcade.draw_line(-20, 0, 20, 0, (100, 100, 40), 2)
             arcade.draw_line(0, -20, 0, 20, (100, 100, 40), 2)
 
