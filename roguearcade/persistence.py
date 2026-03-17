@@ -1,13 +1,12 @@
-"""Persistence – save / load the sword level across runs."""
+"""Persistence – save / load sword upgrades across runs."""
 
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
-from roguearcade.constants import SAVE_FILE, SLOT_SWORD
-from roguearcade.items import Equipment, Item
+from roguearcade.constants import SAVE_FILE
+from roguearcade.items import SwordUpgrades
 
 
 def _save_path() -> Path:
@@ -15,22 +14,31 @@ def _save_path() -> Path:
     return Path(SAVE_FILE)
 
 
-def save_sword(equipment: Equipment) -> None:
-    """Persist only the sword to disk."""
-    sword = equipment.get(SLOT_SWORD)
-    if sword is None:
-        return
-    data = {"sword": sword.to_dict()}
+def save_sword(sword_upgrades: SwordUpgrades) -> None:
+    """Persist sword upgrades to disk."""
+    data = {"sword_upgrades": sword_upgrades.to_dict()}
     _save_path().write_text(json.dumps(data, indent=2))
 
 
-def load_sword() -> Item:
-    """Load the sword from disk, or return a fresh level-1 sword."""
+def load_sword() -> SwordUpgrades:
+    """Load sword upgrades from disk, or return fresh defaults.
+
+    Handles migration from the old single-level format.
+    """
     path = _save_path()
     if path.exists():
         try:
             data = json.loads(path.read_text())
-            return Item.from_dict(data["sword"])
+            # New format
+            if "sword_upgrades" in data:
+                return SwordUpgrades.from_dict(data["sword_upgrades"])
+            # Old format migration: single level -> all stats at that level
+            if "sword" in data:
+                old_level = data["sword"].get("level", 1)
+                upgrades = SwordUpgrades()
+                for name in upgrades.stat_levels:
+                    upgrades.stat_levels[name] = old_level
+                return upgrades
         except (json.JSONDecodeError, KeyError):
             pass
-    return Item(template_id="basic_sword", level=1)
+    return SwordUpgrades()

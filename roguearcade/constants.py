@@ -41,8 +41,18 @@ SLOT_SWORD = "sword"
 SLOT_HELMET = "helmet"
 SLOT_ARMOR = "armor"
 SLOT_LEGS = "legs"
+SLOT_BELT = "belt"
+SLOT_CLOAK = "cloak"
+SLOT_SHOULDERPADS = "shoulderpads"
+SLOT_FEET = "feet"
+SLOT_RING = "ring"
+SLOT_NECKLACE = "necklace"
 
-EQUIPMENT_SLOTS = [SLOT_SWORD, SLOT_HELMET, SLOT_ARMOR, SLOT_LEGS]
+EQUIPMENT_SLOTS = [
+    SLOT_SWORD, SLOT_HELMET, SLOT_ARMOR, SLOT_LEGS,
+    SLOT_BELT, SLOT_CLOAK, SLOT_SHOULDERPADS, SLOT_FEET,
+    SLOT_RING, SLOT_NECKLACE,
+]
 
 # Colors for equipment
 SLOT_COLORS = {
@@ -50,7 +60,16 @@ SLOT_COLORS = {
     SLOT_HELMET: (100, 100, 220),
     SLOT_ARMOR: (180, 140, 60),
     SLOT_LEGS: (60, 160, 160),
+    SLOT_BELT: (140, 90, 40),
+    SLOT_CLOAK: (110, 60, 160),
+    SLOT_SHOULDERPADS: (150, 150, 170),
+    SLOT_FEET: (120, 80, 40),
+    SLOT_RING: (220, 200, 60),
+    SLOT_NECKLACE: (200, 60, 80),
 }
+
+# Sprite paths
+SPRITE_DIR = "assets/sprites"
 
 # Save file
 SAVE_FILE = "save.json"

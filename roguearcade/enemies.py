@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import arcade
 
 from roguearcade.constants import (
+    SPRITE_DIR,
     DIFFICULTY_DMG_SCALE,
     DIFFICULTY_HP_SCALE,
     DIFFICULTY_SCALE_DISTANCE,
@@ -36,6 +37,7 @@ from roguearcade.constants import (
 class EnemyTemplate:
     name: str
     color: Tuple[int, int, int]
+    sprite_name: str = ""
     radius: float = 14
     base_health: float = 30
     base_damage: float = 8
@@ -53,6 +55,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
     "slime": EnemyTemplate(
         name="Slime",
         color=(80, 200, 80),
+        sprite_name="slime",
         radius=12,
         base_health=25,
         base_damage=6,
@@ -62,6 +65,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
     "skeleton": EnemyTemplate(
         name="Skeleton",
         color=(200, 200, 190),
+        sprite_name="skeleton",
         radius=14,
         base_health=40,
         base_damage=10,
@@ -71,6 +75,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
     "bat": EnemyTemplate(
         name="Bat",
         color=(160, 80, 180),
+        sprite_name="bat",
         radius=10,
         base_health=15,
         base_damage=5,
@@ -80,6 +85,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
     "archer": EnemyTemplate(
         name="Skeleton Archer",
         color=(200, 160, 140),
+        sprite_name="archer",
         radius=13,
         base_health=30,
         base_damage=8,
@@ -127,6 +133,23 @@ class Projectile:
 # ---------------------------------------------------------------------------
 
 
+_texture_cache: Dict[str, arcade.Texture] = {}
+
+
+def _get_texture(sprite_name: str) -> Optional[arcade.Texture]:
+    if not sprite_name:
+        return None
+    if sprite_name not in _texture_cache:
+        import os
+
+        path = os.path.join(SPRITE_DIR, f"{sprite_name}.png")
+        if os.path.exists(path):
+            _texture_cache[sprite_name] = arcade.load_texture(path)
+        else:
+            _texture_cache[sprite_name] = None
+    return _texture_cache[sprite_name]
+
+
 class Enemy:
     def __init__(
         self, template_id: str, x: float, y: float, difficulty: float = 1.0
@@ -140,6 +163,7 @@ class Enemy:
         self.speed = tmpl.speed
         self.color = tmpl.color
         self.name = tmpl.name
+        self.texture = _get_texture(tmpl.sprite_name)
         self.is_ranged = tmpl.is_ranged
         self.projectile_speed = tmpl.projectile_speed
         self.shoot_range = tmpl.shoot_range
@@ -202,7 +226,13 @@ class Enemy:
             self.alive = False
 
     def draw(self) -> None:
-        arcade.draw_circle_filled(self.x, self.y, self.radius, self.color)
+        if self.texture is not None:
+            size = self.radius * 2.5
+            arcade.draw_texture_rect(
+                self.texture, arcade.XYWH(self.x, self.y, size, size)
+            )
+        else:
+            arcade.draw_circle_filled(self.x, self.y, self.radius, self.color)
         # Health bar
         bar_w = self.radius * 2.5
         bar_h = 4

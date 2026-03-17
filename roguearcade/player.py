@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Optional, List
 
+import os
+
 import arcade
 
 from roguearcade.constants import (
@@ -13,15 +15,16 @@ from roguearcade.constants import (
     PLAYER_RADIUS,
     PLAYER_SPEED,
     SLOT_SWORD,
+    SPRITE_DIR,
 )
-from roguearcade.items import Equipment, Item
+from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
 
 
 class Player:
     """The player character."""
 
-    def __init__(self, equipment: Equipment) -> None:
+    def __init__(self, equipment: Equipment, sword_upgrades: SwordUpgrades) -> None:
         # Position (world coords, start at origin)
         self.x: float = 0.0
         self.y: float = 0.0
@@ -29,6 +32,7 @@ class Player:
 
         # Equipment (shared reference — sword persists across runs)
         self.equipment: Equipment = equipment
+        self.sword_upgrades: SwordUpgrades = sword_upgrades
 
         # Stats
         self.base_max_health: float = PLAYER_MAX_HEALTH
@@ -50,6 +54,12 @@ class Player:
         # Invincibility timer after being hit (seconds)
         self.invincible_timer: float = 0.0
         self.invincible_duration: float = 0.5
+
+        # Sprite
+        self.texture: arcade.Texture | None = None
+        path = os.path.join(SPRITE_DIR, "player.png")
+        if os.path.exists(path):
+            self.texture = arcade.load_texture(path)
 
     # ------------------------------------------------------------------
     # Derived stats
@@ -80,14 +90,15 @@ class Player:
         if sword is None:
             return
 
+        su = self.sword_upgrades
         angle = math.atan2(target_y - self.y, target_x - self.x)
         self.attack = SwordAttack(
             cx=self.x,
             cy=self.y,
             angle=angle,
-            damage=sword.stat("damage"),
-            reach=sword.stat("range"),
-            arc_degrees=sword.stat("arc"),
+            damage=su.stat_value("damage"),
+            reach=su.stat_value("range"),
+            arc_degrees=su.stat_value("arc"),
         )
 
     def take_damage(self, raw_damage: float) -> float:
@@ -130,12 +141,19 @@ class Player:
 
     def draw(self) -> None:
         # Flash when invincible
-        if self.invincible_timer > 0 and int(self.invincible_timer * 10) % 2 == 0:
-            color = (255, 255, 255)
-        else:
-            color = PLAYER_COLOR
+        is_flash = self.invincible_timer > 0 and int(self.invincible_timer * 10) % 2 == 0
 
-        arcade.draw_circle_filled(self.x, self.y, self.radius, color)
+        if self.texture is not None:
+            size = self.radius * 2.5
+            if is_flash:
+                # Draw white flash by drawing a white circle behind
+                arcade.draw_circle_filled(self.x, self.y, self.radius, (255, 255, 255, 120))
+            arcade.draw_texture_rect(
+                self.texture, arcade.XYWH(self.x, self.y, size, size)
+            )
+        else:
+            color = (255, 255, 255) if is_flash else PLAYER_COLOR
+            arcade.draw_circle_filled(self.x, self.y, self.radius, color)
 
         # Direction indicator (small dot toward mouse — set externally)
         # Drawn by the game view since it needs camera info

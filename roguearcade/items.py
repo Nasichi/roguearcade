@@ -4,21 +4,31 @@ Every piece of equipment is an instance of :class:`Item`.  Items live in
 specific *slots* (sword, helmet, armor, legs …).  Each item has a **level**
 which can be increased by spending XP.  The stat bonuses scale with level.
 
-The system is intentionally data-driven so new item types or slots can be
-added by extending ``ITEM_TEMPLATES``.
+The sword has a separate upgrade system (:class:`SwordUpgrades`) where each
+stat (damage, range, arc) is levelled independently and skill effects
+(e.g. lifesteal) can be purchased.
+
+The system is intentionally data-driven so new item types, slots, or sword
+skills can be added by extending the registries.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
     SLOT_ARMOR,
+    SLOT_BELT,
+    SLOT_CLOAK,
+    SLOT_FEET,
     SLOT_HELMET,
     SLOT_LEGS,
+    SLOT_NECKLACE,
+    SLOT_RING,
+    SLOT_SHOULDERPADS,
     SLOT_SWORD,
     SWORD_BASE_ARC,
     SWORD_BASE_DAMAGE,
@@ -75,6 +85,42 @@ ITEM_TEMPLATES: Dict[str, ItemTemplate] = {
         name="Iron Legs",
         base_stats={"armor": 2, "speed": 15},
         stat_growth={"armor": 1, "speed": 5},
+    ),
+    "basic_belt": ItemTemplate(
+        slot=SLOT_BELT,
+        name="Leather Belt",
+        base_stats={"max_health": 12, "armor": 2},
+        stat_growth={"max_health": 4, "armor": 1},
+    ),
+    "basic_cloak": ItemTemplate(
+        slot=SLOT_CLOAK,
+        name="Shadow Cloak",
+        base_stats={"speed": 20, "armor": 1},
+        stat_growth={"speed": 6, "armor": 0.5},
+    ),
+    "basic_shoulderpads": ItemTemplate(
+        slot=SLOT_SHOULDERPADS,
+        name="Iron Pauldrons",
+        base_stats={"armor": 4, "max_health": 8},
+        stat_growth={"armor": 2, "max_health": 3},
+    ),
+    "basic_feet": ItemTemplate(
+        slot=SLOT_FEET,
+        name="Leather Boots",
+        base_stats={"speed": 25, "armor": 1},
+        stat_growth={"speed": 8, "armor": 0.5},
+    ),
+    "basic_ring": ItemTemplate(
+        slot=SLOT_RING,
+        name="Ruby Ring",
+        base_stats={"damage": 3, "max_health": 5},
+        stat_growth={"damage": 1.5, "max_health": 2},
+    ),
+    "basic_necklace": ItemTemplate(
+        slot=SLOT_NECKLACE,
+        name="Emerald Amulet",
+        base_stats={"max_health": 20, "armor": 1},
+        stat_growth={"max_health": 7, "armor": 0.5},
     ),
 }
 
@@ -164,3 +210,89 @@ class Equipment:
         for slot, item in self.slots.items():
             if item is not None:
                 yield slot, item
+
+
+# ---------------------------------------------------------------------------
+# Sword upgrade system – per-stat levels and purchasable skills
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SwordStatDef:
+    """Definition for one upgradeable sword stat."""
+
+    display_name: str
+    base_value: float
+    growth: float
+    base_cost: int = 15
+    cost_exponent: float = 1.4
+
+
+# Add new sword stats here to extend the system
+SWORD_STAT_DEFS: Dict[str, SwordStatDef] = {
+    "damage": SwordStatDef("Damage", SWORD_BASE_DAMAGE, 3),
+    "range": SwordStatDef("Range", SWORD_BASE_RANGE, 2),
+    "arc": SwordStatDef("Arc", SWORD_BASE_ARC, 2),
+}
+
+
+@dataclass
+class SwordSkillDef:
+    """Definition for a purchasable sword skill effect."""
+
+    name: str
+    description: str
+    cost: int
+    params: Dict[str, float] = field(default_factory=dict)
+
+
+# Add new sword skills here to extend the system
+SWORD_SKILL_DEFS: Dict[str, SwordSkillDef] = {
+    "lifesteal": SwordSkillDef(
+        "Lifesteal",
+        "Heal 10% of damage dealt",
+        40,
+        {"percent": 0.10},
+    ),
+}
+
+
+class SwordUpgrades:
+    """Tracks independent stat levels and purchased skills for the sword."""
+
+    def __init__(self) -> None:
+        self.stat_levels: Dict[str, int] = {name: 1 for name in SWORD_STAT_DEFS}
+        self.purchased_skills: Set[str] = set()
+
+    def stat_value(self, name: str) -> float:
+        defn = SWORD_STAT_DEFS[name]
+        level = self.stat_levels.get(name, 1)
+        return defn.base_value + defn.growth * (level - 1)
+
+    def stat_upgrade_cost(self, name: str) -> int:
+        defn = SWORD_STAT_DEFS[name]
+        level = self.stat_levels.get(name, 1)
+        return int(defn.base_cost * (level ** defn.cost_exponent))
+
+    def upgrade_stat(self, name: str) -> None:
+        self.stat_levels[name] = self.stat_levels.get(name, 1) + 1
+
+    def has_skill(self, skill_id: str) -> bool:
+        return skill_id in self.purchased_skills
+
+    def purchase_skill(self, skill_id: str) -> None:
+        self.purchased_skills.add(skill_id)
+
+    def to_dict(self) -> dict:
+        return {
+            "stat_levels": dict(self.stat_levels),
+            "skills": list(self.purchased_skills),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SwordUpgrades":
+        obj = cls()
+        for name in SWORD_STAT_DEFS:
+            obj.stat_levels[name] = data.get("stat_levels", {}).get(name, 1)
+        obj.purchased_skills = set(data.get("skills", []))
+        return obj
