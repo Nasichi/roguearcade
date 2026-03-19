@@ -38,12 +38,19 @@ from roguearcade.enemies import (
     spawn_enemies,
 )
 from roguearcade.items import (
+    ENEMY_DROP_TABLE,
+    ENCHANTMENT_DEFS,
     Equipment,
+    ITEM_SETS,
     Item,
     ITEM_TEMPLATES,
+    RARITY_DEFS,
     SWORD_SKILL_DEFS,
     SWORD_STAT_DEFS,
     SwordUpgrades,
+    roll_curse,
+    roll_enchantment,
+    roll_rarity,
 )
 from roguearcade.persistence import load_sword, save_sword
 from roguearcade.player import Player
@@ -286,6 +293,18 @@ class GameView(arcade.View):
             self.player.move_right = False
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
+        if button == arcade.MOUSE_BUTTON_RIGHT:
+            if self.pending_swap is not None:
+                # Decline swap
+                self.pending_swap.declined = True
+                self.pending_swap = None
+                return
+            if self.upgrade_open:
+                if self.sword_submenu_open:
+                    self.sword_submenu_open = False
+                else:
+                    self.upgrade_open = False
+                return
         if self.upgrade_open or self.pending_swap is not None:
             return
         if button == arcade.MOUSE_BUTTON_LEFT:
@@ -432,6 +451,13 @@ class GameView(arcade.View):
         else:
             self.hazard_damage_timer = 0.0
 
+        # Health regen (from set bonuses + enchantments)
+        regen = self.equipment.total_regen_per_sec()
+        if regen > 0:
+            self.player.health = min(
+                self.player.health + regen * dt, self.player.max_health
+            )
+
         # Landmark interactions
         self._check_landmarks()
 
@@ -456,7 +482,11 @@ class GameView(arcade.View):
 
             # Melee hit on player
             if enemy.can_melee(self.player.x, self.player.y, self.player.radius):
-                self.player.take_damage(enemy.damage)
+                dmg_taken = self.player.take_damage(enemy.damage)
+                # Thorns reflect
+                thorns_pct = self.equipment.total_thorns_pct()
+                if thorns_pct > 0 and dmg_taken > 0:
+                    enemy.take_damage(dmg_taken * thorns_pct)
 
         # Sword hits on enemies
         attack = self.player.attack
@@ -478,8 +508,9 @@ class GameView(arcade.View):
             # Hit player?
             dist = math.hypot(proj.x - self.player.x, proj.y - self.player.y)
             if dist < self.player.radius + proj.radius:
-                self.player.take_damage(proj.damage)
+                dmg_taken = self.player.take_damage(proj.damage)
                 proj.alive = False
+                # Thorns doesn't really apply to projectiles (no enemy to reflect to)
 
         self.projectiles = [p for p in self.projectiles if p.alive]
 
@@ -531,20 +562,36 @@ class GameView(arcade.View):
     def _try_drop_item(self, enemy: Enemy) -> None:
         if random.random() > ITEM_DROP_CHANCE:
             return
-        # Choose a random non-sword template the player doesn't already have
+
+        # Prefer set items matching the enemy type; fall back to any non-sword
+        set_candidates = ENEMY_DROP_TABLE.get(enemy.template_id, [])
         equipped_tids = {
-            item.template_id
-            for _, item in self.equipment.equipped_items()
+            item.template_id for _, item in self.equipment.equipped_items()
         }
-        candidates = [
-            tid
-            for tid, tmpl in ITEM_TEMPLATES.items()
-            if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
-        ]
+        candidates = [tid for tid in set_candidates if tid not in equipped_tids]
+        if not candidates:
+            # Fall back to generic items
+            candidates = [
+                tid for tid, tmpl in ITEM_TEMPLATES.items()
+                if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
+            ]
         if not candidates:
             return
+
         tid = random.choice(candidates)
-        item = Item(template_id=tid, level=1)
+        diff = difficulty_at(enemy.x, enemy.y)
+        item = Item(
+            template_id=tid,
+            level=1,
+            rarity=roll_rarity(diff),
+            enchantment=roll_enchantment(),
+        )
+        # Roll for curse
+        curse = roll_curse()
+        if curse is not None:
+            item.cursed = True
+            item.curse_penalty = curse
+
         self.item_drops.append(_ItemDrop(enemy.x, enemy.y, item))
 
     def _on_death(self) -> None:
@@ -573,13 +620,17 @@ class GameView(arcade.View):
         ltype = lm.defn.landmark_type
 
         if ltype == "shrine":
-            # Full heal
+            # Full heal + cleanse one cursed item
             self.player.health = self.player.max_health
+            cleansed = self.equipment.cleanse_one()
             lm.used = True
-            self._show_notification("Shrine: Health restored!")
+            if cleansed:
+                self._show_notification(f"Shrine: Healed + cleansed {cleansed.name}!")
+            else:
+                self._show_notification("Shrine: Health restored!")
 
         elif ltype == "vault":
-            # Drop 2-3 items
+            # Drop 2-3 items with higher rarity chance
             lm.used = True
             num_drops = random.randint(2, 3)
             equipped_tids = {
@@ -589,10 +640,15 @@ class GameView(arcade.View):
                 tid for tid, tmpl in ITEM_TEMPLATES.items()
                 if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
             ]
+            diff = difficulty_at(lm.x, lm.y)
             for i in range(min(num_drops, len(candidates))):
                 tid = random.choice(candidates)
                 candidates.remove(tid)
-                item = Item(template_id=tid, level=1)
+                item = Item(
+                    template_id=tid, level=1,
+                    rarity=roll_rarity(diff + 2),  # vault items have boosted rarity
+                    enchantment=roll_enchantment(),
+                )
                 offset_angle = random.uniform(0, 2 * math.pi)
                 ox = lm.x + math.cos(offset_angle) * 30
                 oy = lm.y + math.sin(offset_angle) * 30
@@ -634,7 +690,13 @@ class GameView(arcade.View):
         ]
         if candidates:
             tid = random.choice(candidates)
-            item = Item(template_id=tid, level=max(1, int(math.hypot(den.x, den.y) / 1000)))
+            diff = difficulty_at(den.x, den.y)
+            item = Item(
+                template_id=tid,
+                level=max(1, int(math.hypot(den.x, den.y) / 1000)),
+                rarity=roll_rarity(diff + 1),  # den rewards slightly boosted rarity
+                enchantment=roll_enchantment(),
+            )
             self.item_drops.append(_ItemDrop(den.x, den.y, item))
         # Bonus XP
         bonus = int(50 * max(1, math.hypot(den.x, den.y) / 1000))
@@ -897,19 +959,50 @@ class GameView(arcade.View):
         # Equipment summary (right side)
         ey = SCREEN_HEIGHT - pad
         for slot in EQUIPMENT_SLOTS:
-            color = SLOT_COLORS.get(slot, (180, 180, 180))
             if slot == SLOT_SWORD:
                 su = self.sword_upgrades
                 label = f"Sword: D{su.stat_levels.get('damage',1)} R{su.stat_levels.get('range',1)} A{su.stat_levels.get('arc',1)}"
+                color = SLOT_COLORS.get(slot, (180, 180, 180))
             else:
                 item = self.equipment.get(slot)
-                label = f"{slot.capitalize()}: "
                 if item:
-                    label += f"{item.name} Lv{item.level}"
+                    # Use rarity color
+                    color = item.rarity_color
+                    label = f"{slot.capitalize()}: {item.display_name} Lv{item.level}"
+                    # Append enchantment/curse markers
+                    extras = []
+                    if item.enchantment:
+                        extras.append(f"[{ENCHANTMENT_DEFS[item.enchantment].name}]")
+                    if item.cursed:
+                        extras.append("[Cursed]")
+                    if extras:
+                        label += " " + " ".join(extras)
                 else:
-                    label += "---"
+                    color = (100, 100, 100)
+                    label = f"{slot.capitalize()}: ---"
             ey -= 22
-            arcade.draw_text(label, SCREEN_WIDTH - 250, ey, color, 13)
+            arcade.draw_text(label, SCREEN_WIDTH - 300, ey, color, 12)
+
+        # Set bonuses
+        active_sets = self.equipment.active_set_bonuses()
+        set_counts = self.equipment.set_piece_counts()
+        if set_counts:
+            ey -= 10
+            for sid, count in set_counts.items():
+                if sid in ITEM_SETS:
+                    sdef = ITEM_SETS[sid]
+                    active = sid in active_sets
+                    sc = sdef.color if active else (100, 100, 100)
+                    status = "ACTIVE" if active else f"{count}/{sdef.pieces_required}"
+                    label = f"{sdef.name} ({status})"
+                    ey -= 18
+                    arcade.draw_text(label, SCREEN_WIDTH - 300, ey, sc, 11)
+                    if active:
+                        ey -= 14
+                        arcade.draw_text(
+                            f"  {sdef.bonus_description}",
+                            SCREEN_WIDTH - 300, ey, (140, 200, 140), 10
+                        )
 
         # TAB hint
         arcade.draw_text(
@@ -976,28 +1069,34 @@ class GameView(arcade.View):
             row_idx = i + 1
             y = top - 90 - row_idx * 70
             selected = row_idx == self.upgrade_selected
-            color = arcade.color.YELLOW if selected else arcade.color.WHITE
+            color = arcade.color.YELLOW if selected else item.rarity_color
             cost = item.upgrade_cost()
             can_afford = self.player.xp >= cost
 
-            arcade.draw_text(
-                f"{item.name} (Lv {item.level})",
-                200,
-                y,
-                color,
-                20,
-            )
+            # Name with rarity and markers
+            name_label = f"{item.display_name} (Lv {item.level})"
+            arcade.draw_text(name_label, 200, y, color, 20)
+
+            # Rarity label
+            rarity_label = f"[{item.rarity_def.name}]"
+            extras = []
+            if item.enchantment:
+                edef = ENCHANTMENT_DEFS[item.enchantment]
+                extras.append(f"[{edef.name}: {edef.description}]")
+            if item.cursed and item.curse_penalty:
+                extras.append(f"[Curse: {item.curse_penalty.description}]")
+            info_text = f"{rarity_label}  " + "  ".join(extras)
 
             stat_parts = []
             for stat_name in item.template.base_stats:
                 val = item.stat(stat_name)
                 stat_parts.append(f"{stat_name}: {val:.0f}")
             arcade.draw_text(
-                "  ".join(stat_parts),
+                "  ".join(stat_parts) + "    " + info_text,
                 200,
                 y - 22,
                 (160, 160, 160),
-                14,
+                12,
             )
 
             cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
@@ -1122,13 +1221,14 @@ class GameView(arcade.View):
         """Draw the item swap confirmation prompt."""
         drop = self.pending_swap
         existing = self.equipment.get(drop.item.slot)
+        new_item = drop.item
 
         # Overlay
         arcade.draw_lrbt_rectangle_filled(
-            200,
-            SCREEN_WIDTH - 200,
-            SCREEN_HEIGHT / 2 - 80,
-            SCREEN_HEIGHT / 2 + 80,
+            150,
+            SCREEN_WIDTH - 150,
+            SCREEN_HEIGHT / 2 - 100,
+            SCREEN_HEIGHT / 2 + 100,
             (20, 20, 30, 230),
         )
 
@@ -1138,25 +1238,62 @@ class GameView(arcade.View):
         arcade.draw_text(
             "SWAP ITEM?",
             cx,
-            cy + 50,
+            cy + 75,
             arcade.color.YELLOW,
             24,
             anchor_x="center",
         )
 
-        current_text = f"Current: {existing.name} (Lv {existing.level})" if existing else "Current: ---"
-        new_text = f"Found: {drop.item.name} (Lv {drop.item.level})"
+        # Current item
+        if existing:
+            cur_color = existing.rarity_color
+            current_text = f"Current: {existing.display_name} (Lv {existing.level}) [{existing.rarity_def.name}]"
+        else:
+            cur_color = (180, 180, 180)
+            current_text = "Current: ---"
+        arcade.draw_text(
+            current_text, cx, cy + 35, cur_color, 15, anchor_x="center"
+        )
 
+        # New item
+        new_color = new_item.rarity_color
+        new_text = f"Found: {new_item.display_name} (Lv {new_item.level}) [{new_item.rarity_def.name}]"
         arcade.draw_text(
-            current_text, cx, cy + 10, (180, 180, 180), 16, anchor_x="center"
+            new_text, cx, cy + 10, new_color, 15, anchor_x="center"
         )
-        arcade.draw_text(
-            new_text, cx, cy - 15, arcade.color.WHITE, 16, anchor_x="center"
-        )
+
+        # Show enchantment/curse details for new item
+        details = []
+        if new_item.enchantment:
+            edef = ENCHANTMENT_DEFS[new_item.enchantment]
+            details.append(f"{edef.name}: {edef.description}")
+        if new_item.cursed and new_item.curse_penalty:
+            details.append(f"CURSED: {new_item.curse_penalty.description}")
+        if details:
+            detail_text = "  |  ".join(details)
+            detail_color = (200, 60, 60) if new_item.cursed else (160, 160, 160)
+            arcade.draw_text(
+                detail_text, cx, cy - 15, detail_color, 13, anchor_x="center"
+            )
+
+        # Stat comparison
+        if existing:
+            stat_parts = []
+            for stat_name in new_item.template.base_stats:
+                old_val = existing.stat(stat_name)
+                new_val = new_item.stat(stat_name)
+                diff_val = new_val - old_val
+                sign = "+" if diff_val >= 0 else ""
+                stat_parts.append(f"{stat_name}: {new_val:.0f} ({sign}{diff_val:.0f})")
+            arcade.draw_text(
+                "  ".join(stat_parts), cx, cy - 40,
+                (140, 140, 140), 12, anchor_x="center"
+            )
+
         arcade.draw_text(
             "[Y] Swap    [N] Keep current",
             cx,
-            cy - 55,
+            cy - 75,
             (120, 120, 120),
             14,
             anchor_x="center",
@@ -1174,8 +1311,21 @@ _item_texture_cache: dict = {}
 def _get_item_texture(template_id: str) -> Optional[arcade.Texture]:
     if template_id not in _item_texture_cache:
         import os
-        # Map template_id to sprite name: "basic_helmet" -> "item_helmet"
-        sprite_name = "item_" + template_id.removeprefix("basic_")
+        # Try exact match first: "basic_helmet" -> "item_helmet"
+        # Then try stripping set prefix: "bone_helmet" -> "item_helmet"
+        base_name = template_id.removeprefix("basic_")
+        for prefix in ("bone_", "slime_", "shadow_", "hunter_"):
+            base_name = base_name.removeprefix(prefix)
+            # Only strip one prefix, then stop
+            if base_name != template_id.removeprefix("basic_"):
+                break
+        # Re-derive: strip known prefixes from template_id to get the slot-based name
+        slot_name = template_id
+        for prefix in ("basic_", "bone_", "slime_", "shadow_", "hunter_"):
+            if template_id.startswith(prefix):
+                slot_name = template_id[len(prefix):]
+                break
+        sprite_name = "item_" + slot_name
         path = os.path.join(SPRITE_DIR, f"{sprite_name}.png")
         if os.path.exists(path):
             _item_texture_cache[template_id] = arcade.load_texture(path)
@@ -1194,6 +1344,10 @@ class _ItemDrop:
         self.texture = _get_item_texture(item.template_id)
 
     def draw(self) -> None:
+        # Rarity-colored outline ring
+        rcolor = self.item.rarity_color
+        arcade.draw_circle_outline(self.x, self.y, 14, rcolor, 2)
+
         if self.texture is not None:
             arcade.draw_texture_rect(
                 self.texture, arcade.XYWH(self.x, self.y, 24, 24)
@@ -1201,4 +1355,7 @@ class _ItemDrop:
         else:
             color = SLOT_COLORS.get(self.item.slot, (200, 200, 200))
             arcade.draw_circle_filled(self.x, self.y, 8, color)
-            arcade.draw_circle_outline(self.x, self.y, 12, color, 2)
+
+        # Cursed indicator (red inner glow)
+        if self.item.cursed:
+            arcade.draw_circle_filled(self.x, self.y, 6, (200, 40, 40, 80))

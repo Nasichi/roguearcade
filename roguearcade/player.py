@@ -74,7 +74,10 @@ class Player:
 
     @property
     def speed(self) -> float:
-        return self.base_speed + self.equipment.total_stat("speed")
+        base = self.base_speed + self.equipment.total_stat("speed")
+        base += self.equipment.total_speed_bonus()
+        base *= self.equipment.curse_speed_mult()
+        return base
 
     @property
     def armor(self) -> float:
@@ -95,20 +98,26 @@ class Player:
 
         su = self.sword_upgrades
         angle = math.atan2(target_y - self.y, target_x - self.x)
+        damage = su.stat_value("damage") + self.equipment.total_damage_bonus()
+        # Fire enchantment bonus
+        fire_pct = self.equipment.total_fire_bonus_pct()
+        if fire_pct > 0:
+            damage *= 1.0 + fire_pct
         self.attack = SwordAttack(
             cx=self.x,
             cy=self.y,
             angle=angle,
-            damage=su.stat_value("damage"),
+            damage=damage,
             reach=su.stat_value("range"),
             arc_degrees=su.stat_value("arc"),
         )
 
     def take_damage(self, raw_damage: float) -> float:
-        """Apply damage reduced by armor. Returns actual damage taken."""
+        """Apply damage reduced by armor, modified by curse penalties. Returns actual damage taken."""
         if self.invincible_timer > 0:
             return 0
         reduced = max(1, raw_damage - self.armor)
+        reduced *= self.equipment.curse_damage_taken_mult()
         self.health -= reduced
         self.invincible_timer = self.invincible_duration
         return reduced

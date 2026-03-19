@@ -34,7 +34,7 @@ DIFFICULTY_DMG_SCALE = 1.15
 DIFFICULTY_XP_SCALE = 1.2
 
 # Item drop chance (0-1)
-ITEM_DROP_CHANCE = 0.15
+ITEM_DROP_CHANCE = 0.0075  # ~0.75% (reduced by 20x from 15%)
 
 # Equipment slots
 SLOT_SWORD = "sword"
