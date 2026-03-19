@@ -11,21 +11,35 @@ import arcade.key as keys
 
 from roguearcade.biomes import (
     HAZARD_RADIUS,
+    Landmark,
     biome_at,
     generate_landmarks,
     get_visible_hazards,
     player_hazard,
 )
 from roguearcade.constants import (
+    BLOOD_MOON_DURATION,
+    BLOOD_MOON_INTERVAL,
+    BLOOD_MOON_SPEED_BOOST,
+    BLOOD_MOON_XP_MULT,
     EQUIPMENT_SLOTS,
     HAZARD_DAMAGE_TICK,
     ITEM_DROP_CHANCE,
     MAX_ENEMIES,
+    MERCHANT_DURATION,
+    MERCHANT_ITEM_COUNT,
+    MERCHANT_SPAWN_CHANCE,
+    PORTAL_RADIUS,
+    PORTAL_SPAWN_CHANCE,
+    PORTAL_WAVE_SIZE,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SLOT_COLORS,
     SLOT_SWORD,
     SPRITE_DIR,
+    TREASURE_GOBLIN_DROP_COUNT,
+    TREASURE_GOBLIN_LIFETIME,
+    TREASURE_GOBLIN_SPAWN_CHANCE,
     WORLD_SIZE,
 )
 from roguearcade.combat import SwordAttack
@@ -45,6 +59,7 @@ from roguearcade.items import (
     Item,
     ITEM_TEMPLATES,
     RARITY_DEFS,
+    RARITY_ORDER,
     SWORD_SKILL_DEFS,
     SWORD_STAT_DEFS,
     SwordUpgrades,
@@ -249,6 +264,26 @@ class GameView(arcade.View):
         self.notification_text: str = ""
         self.notification_timer: float = 0.0
 
+        # World events
+        # Blood moon
+        self.blood_moon_timer: float = BLOOD_MOON_INTERVAL
+        self.blood_moon_active: bool = False
+        self.blood_moon_remaining: float = 0.0
+
+        # Treasure goblin (spawned via chance in spawn cycle)
+        self.treasure_goblin: Optional[Enemy] = None
+
+        # Merchant NPC
+        self.merchant: Optional[_Merchant] = None
+        self.merchant_cooldown: float = 60.0  # wait a bit before first merchant
+        self.merchant_open: bool = False  # merchant purchase UI open
+        self.merchant_selected: int = 0
+
+        # Portal event
+        self.portal: Optional[_Portal] = None
+        self.portal_cooldown: float = 120.0  # wait before first portal
+        self.portal_enemies_remaining: int = 0
+
     def on_show_view(self) -> None:
         arcade.set_background_color((30, 30, 40))
         self.camera = arcade.camera.Camera2D()
@@ -262,6 +297,11 @@ class GameView(arcade.View):
         # Item swap prompt takes priority
         if self.pending_swap is not None:
             self._handle_swap_input(key)
+            return
+
+        # Merchant UI
+        if self.merchant_open:
+            self._handle_merchant_input(key)
             return
 
         if key == keys.TAB:
@@ -305,7 +345,7 @@ class GameView(arcade.View):
                 else:
                     self.upgrade_open = False
                 return
-        if self.upgrade_open or self.pending_swap is not None:
+        if self.upgrade_open or self.pending_swap is not None or self.merchant_open:
             return
         if button == arcade.MOUSE_BUTTON_LEFT:
             self.mouse_held = True
@@ -419,8 +459,8 @@ class GameView(arcade.View):
     # ------------------------------------------------------------------
 
     def on_update(self, delta_time: float) -> None:
-        if self.upgrade_open or self.pending_swap is not None:
-            return  # pause while upgrading or swap prompt
+        if self.upgrade_open or self.pending_swap is not None or self.merchant_open:
+            return  # pause while upgrading, swap prompt, or merchant
 
         dt = delta_time
 
@@ -465,18 +505,45 @@ class GameView(arcade.View):
         if self.notification_timer > 0:
             self.notification_timer -= dt
 
+        # --- World events ---
+        self._update_blood_moon(dt)
+        self._update_merchant(dt)
+        self._update_portal(dt)
+
         # Spawn / despawn enemies (biome-aware)
         current_biome = biome_at(self.player.x, self.player.y)
         self.spawn_timer -= dt
         if self.spawn_timer <= 0:
             spawn_enemies(self.enemies, self.player.x, self.player.y,
                           current_biome.enemy_weights)
+            # During blood moon, spawn an extra batch
+            if self.blood_moon_active:
+                spawn_enemies(self.enemies, self.player.x, self.player.y,
+                              current_biome.enemy_weights)
+            # Chance to spawn treasure goblin
+            if (self.treasure_goblin is None
+                    and random.random() < TREASURE_GOBLIN_SPAWN_CHANCE):
+                self._spawn_treasure_goblin()
+            # Chance to spawn merchant
+            if (self.merchant is None and self.merchant_cooldown <= 0
+                    and random.random() < MERCHANT_SPAWN_CHANCE):
+                self._spawn_merchant()
+            # Chance to spawn portal
+            if (self.portal is None and self.portal_cooldown <= 0
+                    and self.active_den is None
+                    and random.random() < PORTAL_SPAWN_CHANCE):
+                self._spawn_portal()
             despawn_far_enemies(self.enemies, self.player.x, self.player.y)
             self.spawn_timer = 0.5
 
-        # Update enemies
+        # Update enemies (with blood moon speed boost)
+        speed_mult = BLOOD_MOON_SPEED_BOOST if self.blood_moon_active else 1.0
         for enemy in self.enemies:
+            # Temporarily boost speed during blood moon
+            original_speed = enemy.speed
+            enemy.speed *= speed_mult
             proj = enemy.update(dt, self.player.x, self.player.y)
+            enemy.speed = original_speed
             if proj is not None:
                 self.projectiles.append(proj)
 
@@ -516,19 +583,41 @@ class GameView(arcade.View):
 
         # Remove dead enemies, grant XP, drop items
         alive_enemies = []
+        xp_mult = BLOOD_MOON_XP_MULT if self.blood_moon_active else 1.0
         for enemy in self.enemies:
             if enemy.alive:
                 alive_enemies.append(enemy)
             else:
-                self.player.xp += enemy.xp_reward
-                self.total_xp_earned += enemy.xp_reward
+                # Treasure goblin that escaped (lifetime expired) — no reward
+                if (enemy.template_id == "treasure_goblin"
+                        and enemy.health > 0):
+                    self.treasure_goblin = None
+                    self._show_notification("The Treasure Goblin escaped!")
+                    continue
+                xp = int(enemy.xp_reward * xp_mult)
+                self.player.xp += xp
+                self.total_xp_earned += xp
                 self.enemies_killed += 1
-                self._try_drop_item(enemy)
+                # Treasure goblin killed — drops a shower of items
+                if enemy.template_id == "treasure_goblin":
+                    self._drop_treasure_goblin_loot(enemy)
+                    self.treasure_goblin = None
+                else:
+                    self._try_drop_item(enemy)
                 # Track den wave kills
                 if self.active_den is not None and enemy.is_den_spawn:
                     self.den_enemies_remaining -= 1
                     if self.den_enemies_remaining <= 0:
                         self._complete_den()
+                # Track portal wave kills
+                if self.portal is not None and enemy.is_portal_spawn:
+                    self.portal_enemies_remaining -= 1
+                    if self.portal_enemies_remaining <= 0:
+                        self._complete_portal()
+        # Check if treasure goblin despawned (lifetime expired)
+        if (self.treasure_goblin is not None
+                and not self.treasure_goblin.alive):
+            self.treasure_goblin = None
         self.enemies = alive_enemies
 
         # Pick up item drops
@@ -536,17 +625,26 @@ class GameView(arcade.View):
             if drop.picked_up or drop.declined:
                 continue
             dist = math.hypot(drop.x - self.player.x, drop.y - self.player.y)
-            if dist < self.player.radius + 12:
+            if dist < self.player.radius + 24:
                 existing = self.equipment.get(drop.item.slot)
                 if existing is None:
-                    # Empty slot — auto-equip
+                    # Empty slot — auto-equip and show item effects
                     self.equipment.equip(drop.item)
                     drop.picked_up = True
+                    self._show_item_equipped_notification(drop.item)
                 else:
                     # Slot occupied — show swap prompt
                     self.pending_swap = drop
                     break
         self.item_drops = [d for d in self.item_drops if not d.picked_up]
+
+        # Check merchant interaction
+        if self.merchant is not None and not self.merchant_open:
+            m = self.merchant
+            dist = math.hypot(m.x - self.player.x, m.y - self.player.y)
+            if dist < 50:
+                self.merchant_open = True
+                self.merchant_selected = 0
 
         # Check death
         if self.player.health <= 0:
@@ -708,6 +806,233 @@ class GameView(arcade.View):
         self.notification_text = text
         self.notification_timer = 3.0
 
+    def _show_item_equipped_notification(self, item: Item) -> None:
+        """Show notification when an item is auto-equipped to an empty slot."""
+        stat_parts = []
+        for stat_name, base_val in item.template.base_stats.items():
+            val = item.stat(stat_name)
+            stat_parts.append(f"+{val:.0f} {stat_name}")
+        extras = []
+        if item.enchantment:
+            edef = ENCHANTMENT_DEFS[item.enchantment]
+            extras.append(edef.name)
+        if item.cursed and item.curse_penalty:
+            extras.append(f"CURSED: {item.curse_penalty.description}")
+        text = f"Equipped {item.display_name}: {', '.join(stat_parts)}"
+        if extras:
+            text += f" ({', '.join(extras)})"
+        self._show_notification(text)
+
+    # ------------------------------------------------------------------
+    # World events
+    # ------------------------------------------------------------------
+
+    def _update_blood_moon(self, dt: float) -> None:
+        """Tick the blood moon timer."""
+        if self.blood_moon_active:
+            self.blood_moon_remaining -= dt
+            if self.blood_moon_remaining <= 0:
+                self.blood_moon_active = False
+                self.blood_moon_timer = BLOOD_MOON_INTERVAL
+                self._show_notification("Blood Moon fades...")
+        else:
+            self.blood_moon_timer -= dt
+            if self.blood_moon_timer <= 0:
+                self.blood_moon_active = True
+                self.blood_moon_remaining = BLOOD_MOON_DURATION
+                self._show_notification("BLOOD MOON RISES! x2 XP, enemies faster!")
+
+    def _spawn_treasure_goblin(self) -> None:
+        """Spawn a treasure goblin near the player."""
+        angle = random.uniform(0, 2 * math.pi)
+        dist = random.uniform(300, 500)
+        ex = self.player.x + math.cos(angle) * dist
+        ey = self.player.y + math.sin(angle) * dist
+        diff = difficulty_at(ex, ey)
+        goblin = Enemy("treasure_goblin", ex, ey, diff)
+        goblin.lifetime = TREASURE_GOBLIN_LIFETIME
+        self.treasure_goblin = goblin
+        self.enemies.append(goblin)
+        self._show_notification("A Treasure Goblin appears! Kill it for loot!")
+
+    def _drop_treasure_goblin_loot(self, enemy: Enemy) -> None:
+        """Drop a shower of items from a killed treasure goblin."""
+        diff = difficulty_at(enemy.x, enemy.y)
+        equipped_tids = {
+            item.template_id for _, item in self.equipment.equipped_items()
+        }
+        candidates = [
+            tid for tid, tmpl in ITEM_TEMPLATES.items()
+            if tmpl.slot != SLOT_SWORD
+        ]
+        for i in range(TREASURE_GOBLIN_DROP_COUNT):
+            tid = random.choice(candidates)
+            item = Item(
+                template_id=tid,
+                level=max(1, int(diff)),
+                rarity=roll_rarity(diff + 1),
+                enchantment=roll_enchantment(),
+            )
+            offset_angle = random.uniform(0, 2 * math.pi)
+            ox = enemy.x + math.cos(offset_angle) * random.uniform(15, 40)
+            oy = enemy.y + math.sin(offset_angle) * random.uniform(15, 40)
+            self.item_drops.append(_ItemDrop(ox, oy, item))
+        self._show_notification("Treasure Goblin slain! Loot everywhere!")
+
+    def _spawn_merchant(self) -> None:
+        """Spawn a merchant NPC near the player."""
+        angle = random.uniform(0, 2 * math.pi)
+        dist = random.uniform(200, 400)
+        mx = self.player.x + math.cos(angle) * dist
+        my = self.player.y + math.sin(angle) * dist
+        diff = difficulty_at(mx, my)
+        items = []
+        candidates = [
+            tid for tid, tmpl in ITEM_TEMPLATES.items()
+            if tmpl.slot != SLOT_SWORD
+        ]
+        for _ in range(MERCHANT_ITEM_COUNT):
+            tid = random.choice(candidates)
+            item = Item(
+                template_id=tid,
+                level=max(1, int(diff)),
+                rarity=roll_rarity(diff + 1),
+                enchantment=roll_enchantment(),
+            )
+            # Price based on rarity
+            rarity_idx = RARITY_ORDER.index(item.rarity) if item.rarity in RARITY_ORDER else 0
+            price = int((30 + rarity_idx * 25) * max(1, diff))
+            items.append((item, price))
+        self.merchant = _Merchant(mx, my, items)
+        self._show_notification("A Merchant has appeared nearby!")
+
+    def _update_merchant(self, dt: float) -> None:
+        """Tick merchant lifetime."""
+        self.merchant_cooldown -= dt
+        if self.merchant is None:
+            return
+        self.merchant.timer -= dt
+        if self.merchant.timer <= 0:
+            self.merchant = None
+            self.merchant_open = False
+            self.merchant_cooldown = 60.0
+            self._show_notification("The Merchant has departed.")
+        elif self.merchant_open:
+            # Close merchant if player walks away
+            dist = math.hypot(
+                self.merchant.x - self.player.x,
+                self.merchant.y - self.player.y,
+            )
+            if dist > 80:
+                self.merchant_open = False
+
+    def _handle_merchant_input(self, key: int) -> None:
+        """Handle input while merchant purchase UI is open."""
+        if self.merchant is None:
+            self.merchant_open = False
+            return
+        items = self.merchant.items
+        if not items:
+            self.merchant_open = False
+            return
+
+        if key in (keys.UP, keys.W):
+            self.merchant_selected = (self.merchant_selected - 1) % len(items)
+        elif key in (keys.DOWN, keys.S):
+            self.merchant_selected = (self.merchant_selected + 1) % len(items)
+        elif key in (keys.RETURN, keys.SPACE):
+            if self.merchant_selected < len(items):
+                item, price = items[self.merchant_selected]
+                if self.player.xp >= price:
+                    self.player.xp -= price
+                    # Drop item at merchant position
+                    self.item_drops.append(
+                        _ItemDrop(self.merchant.x, self.merchant.y, item)
+                    )
+                    items.pop(self.merchant_selected)
+                    if self.merchant_selected >= len(items):
+                        self.merchant_selected = max(0, len(items) - 1)
+                    if not items:
+                        self.merchant_open = False
+                        self.merchant = None
+                        self.merchant_cooldown = 60.0
+        elif key in (keys.ESCAPE, keys.N):
+            self.merchant_open = False
+
+    def _spawn_portal(self) -> None:
+        """Spawn a portal event near the player."""
+        angle = random.uniform(0, 2 * math.pi)
+        dist = random.uniform(300, 500)
+        px = self.player.x + math.cos(angle) * dist
+        py = self.player.y + math.sin(angle) * dist
+        self.portal = _Portal(px, py)
+        self._show_notification("A mysterious Portal has opened!")
+
+    def _update_portal(self, dt: float) -> None:
+        """Tick portal state."""
+        self.portal_cooldown -= dt
+        if self.portal is None:
+            return
+        if not self.portal.activated:
+            # Check if player walks into portal
+            dist = math.hypot(
+                self.portal.x - self.player.x,
+                self.portal.y - self.player.y,
+            )
+            if dist < PORTAL_RADIUS + self.player.radius:
+                self._activate_portal()
+        elif self.portal.activated and self.portal_enemies_remaining <= 0:
+            # Portal already completed — handled in _complete_portal
+            pass
+
+    def _activate_portal(self) -> None:
+        """Activate portal: spawn a challenging wave."""
+        portal = self.portal
+        portal.activated = True
+        self.portal_enemies_remaining = PORTAL_WAVE_SIZE
+        diff = difficulty_at(portal.x, portal.y) + 1  # harder than normal
+        biome = biome_at(portal.x, portal.y)
+        for _ in range(PORTAL_WAVE_SIZE):
+            angle = random.uniform(0, 2 * math.pi)
+            d = random.uniform(80, 150)
+            ex = portal.x + math.cos(angle) * d
+            ey = portal.y + math.sin(angle) * d
+            tid = choose_template(diff, biome.enemy_weights)
+            enemy = Enemy(tid, ex, ey, diff)
+            enemy.is_portal_spawn = True
+            self.enemies.append(enemy)
+        self._show_notification("Portal Challenge! Defeat all enemies!")
+
+    def _complete_portal(self) -> None:
+        """Called when all portal wave enemies are defeated."""
+        portal = self.portal
+        self.portal = None
+        self.portal_cooldown = 120.0
+        if portal is None:
+            return
+        # Guaranteed rare+ drop
+        equipped_tids = {
+            item.template_id for _, item in self.equipment.equipped_items()
+        }
+        candidates = [
+            tid for tid, tmpl in ITEM_TEMPLATES.items()
+            if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
+        ]
+        if candidates:
+            tid = random.choice(candidates)
+            diff = difficulty_at(portal.x, portal.y)
+            item = Item(
+                template_id=tid,
+                level=max(1, int(diff) + 1),
+                rarity=roll_rarity(diff + 3),  # heavily boosted rarity
+                enchantment=roll_enchantment(),
+            )
+            self.item_drops.append(_ItemDrop(portal.x, portal.y, item))
+        bonus = int(80 * max(1, math.hypot(portal.x, portal.y) / 1000))
+        self.player.xp += bonus
+        self.total_xp_earned += bonus
+        self._show_notification(f"Portal cleared! +{bonus} XP + rare loot!")
+
     # ------------------------------------------------------------------
     # Draw
     # ------------------------------------------------------------------
@@ -728,6 +1053,14 @@ class GameView(arcade.View):
         # Landmarks
         self._draw_landmarks()
 
+        # Merchant NPC (world space)
+        if self.merchant is not None:
+            self.merchant.draw()
+
+        # Portal (world space)
+        if self.portal is not None:
+            self.portal.draw()
+
         # Item drops
         for drop in self.item_drops:
             drop.draw()
@@ -735,6 +1068,11 @@ class GameView(arcade.View):
         # Enemies
         for enemy in self.enemies:
             enemy.draw()
+            # Treasure goblin gold glow
+            if enemy.template_id == "treasure_goblin":
+                arcade.draw_circle_filled(
+                    enemy.x, enemy.y, enemy.radius + 8, (255, 215, 0, 40)
+                )
 
         # Projectiles
         for proj in self.projectiles:
@@ -744,11 +1082,33 @@ class GameView(arcade.View):
         self.player.draw()
         self.player.draw_health_bar()
 
+        # Blood moon red overlay (world space)
+        if self.blood_moon_active and self.camera is not None:
+            vl = self.camera.position.x - SCREEN_WIDTH / 2
+            vb = self.camera.position.y - SCREEN_HEIGHT / 2
+            arcade.draw_lrbt_rectangle_filled(
+                vl, vl + SCREEN_WIDTH, vb, vb + SCREEN_HEIGHT,
+                (180, 0, 0, 30),
+            )
+
         # GUI camera (screen-space)
         if self.gui_camera is not None:
             self.gui_camera.use()
 
         self._draw_hud()
+
+        # Blood moon HUD indicator
+        if self.blood_moon_active:
+            arcade.draw_text(
+                f"BLOOD MOON  {int(self.blood_moon_remaining)}s",
+                SCREEN_WIDTH / 2,
+                SCREEN_HEIGHT - 25,
+                (255, 60, 60),
+                18,
+                anchor_x="center",
+                anchor_y="center",
+                bold=True,
+            )
 
         # Notification
         if self.notification_timer > 0:
@@ -768,6 +1128,9 @@ class GameView(arcade.View):
 
         if self.pending_swap is not None:
             self._draw_swap_prompt()
+
+        if self.merchant_open:
+            self._draw_merchant_ui()
 
     def _draw_ground(self) -> None:
         """Draw grid with biome-colored tint."""
@@ -1218,17 +1581,17 @@ class GameView(arcade.View):
         )
 
     def _draw_swap_prompt(self) -> None:
-        """Draw the item swap confirmation prompt."""
+        """Draw the item swap confirmation prompt showing both items' effects."""
         drop = self.pending_swap
         existing = self.equipment.get(drop.item.slot)
         new_item = drop.item
 
-        # Overlay
+        # Overlay (taller to fit both items' details)
         arcade.draw_lrbt_rectangle_filled(
-            150,
-            SCREEN_WIDTH - 150,
-            SCREEN_HEIGHT / 2 - 100,
-            SCREEN_HEIGHT / 2 + 100,
+            120,
+            SCREEN_WIDTH - 120,
+            SCREEN_HEIGHT / 2 - 130,
+            SCREEN_HEIGHT / 2 + 130,
             (20, 20, 30, 230),
         )
 
@@ -1238,62 +1601,169 @@ class GameView(arcade.View):
         arcade.draw_text(
             "SWAP ITEM?",
             cx,
-            cy + 75,
+            cy + 105,
             arcade.color.YELLOW,
             24,
             anchor_x="center",
         )
 
-        # Current item
+        # Current item with effects
         if existing:
             cur_color = existing.rarity_color
             current_text = f"Current: {existing.display_name} (Lv {existing.level}) [{existing.rarity_def.name}]"
+            # Current item stats
+            cur_stat_parts = []
+            for stat_name in existing.template.base_stats:
+                val = existing.stat(stat_name)
+                cur_stat_parts.append(f"+{val:.0f} {stat_name}")
+            cur_effects = []
+            if existing.enchantment:
+                edef = ENCHANTMENT_DEFS[existing.enchantment]
+                cur_effects.append(f"[{edef.name}: {edef.description}]")
+            if existing.cursed and existing.curse_penalty:
+                cur_effects.append(f"[Curse: {existing.curse_penalty.description}]")
         else:
             cur_color = (180, 180, 180)
             current_text = "Current: ---"
-        arcade.draw_text(
-            current_text, cx, cy + 35, cur_color, 15, anchor_x="center"
-        )
+            cur_stat_parts = []
+            cur_effects = []
 
-        # New item
+        arcade.draw_text(
+            current_text, cx, cy + 65, cur_color, 15, anchor_x="center"
+        )
+        if cur_stat_parts:
+            cur_info = "  ".join(cur_stat_parts)
+            if cur_effects:
+                cur_info += "  " + " ".join(cur_effects)
+            arcade.draw_text(
+                cur_info, cx, cy + 45, (140, 140, 140), 12, anchor_x="center"
+            )
+
+        # New item with effects
         new_color = new_item.rarity_color
         new_text = f"Found: {new_item.display_name} (Lv {new_item.level}) [{new_item.rarity_def.name}]"
         arcade.draw_text(
-            new_text, cx, cy + 10, new_color, 15, anchor_x="center"
+            new_text, cx, cy + 15, new_color, 15, anchor_x="center"
         )
 
-        # Show enchantment/curse details for new item
-        details = []
+        # New item stats + effects
+        new_stat_parts = []
+        for stat_name in new_item.template.base_stats:
+            val = new_item.stat(stat_name)
+            new_stat_parts.append(f"+{val:.0f} {stat_name}")
+        new_effects = []
         if new_item.enchantment:
             edef = ENCHANTMENT_DEFS[new_item.enchantment]
-            details.append(f"{edef.name}: {edef.description}")
+            new_effects.append(f"[{edef.name}: {edef.description}]")
         if new_item.cursed and new_item.curse_penalty:
-            details.append(f"CURSED: {new_item.curse_penalty.description}")
-        if details:
-            detail_text = "  |  ".join(details)
-            detail_color = (200, 60, 60) if new_item.cursed else (160, 160, 160)
-            arcade.draw_text(
-                detail_text, cx, cy - 15, detail_color, 13, anchor_x="center"
-            )
+            new_effects.append(f"[Curse: {new_item.curse_penalty.description}]")
+        new_info = "  ".join(new_stat_parts)
+        if new_effects:
+            new_info += "  " + " ".join(new_effects)
+        detail_color = (200, 60, 60) if new_item.cursed else (160, 160, 160)
+        arcade.draw_text(
+            new_info, cx, cy - 5, detail_color, 12, anchor_x="center"
+        )
 
-        # Stat comparison
+        # Stat comparison (difference)
         if existing:
-            stat_parts = []
-            for stat_name in new_item.template.base_stats:
+            diff_parts = []
+            all_stats = set(list(new_item.template.base_stats.keys()) + list(existing.template.base_stats.keys()))
+            for stat_name in all_stats:
                 old_val = existing.stat(stat_name)
                 new_val = new_item.stat(stat_name)
                 diff_val = new_val - old_val
-                sign = "+" if diff_val >= 0 else ""
-                stat_parts.append(f"{stat_name}: {new_val:.0f} ({sign}{diff_val:.0f})")
-            arcade.draw_text(
-                "  ".join(stat_parts), cx, cy - 40,
-                (140, 140, 140), 12, anchor_x="center"
-            )
+                if diff_val != 0:
+                    sign = "+" if diff_val >= 0 else ""
+                    color_tag = "(80, 220, 80)" if diff_val > 0 else "(220, 80, 80)"
+                    diff_parts.append(f"{stat_name}: {sign}{diff_val:.0f}")
+            if diff_parts:
+                arcade.draw_text(
+                    "Change: " + "  ".join(diff_parts), cx, cy - 30,
+                    (180, 180, 100), 13, anchor_x="center"
+                )
 
         arcade.draw_text(
             "[Y] Swap    [N] Keep current",
             cx,
-            cy - 75,
+            cy - 110,
+            (120, 120, 120),
+            14,
+            anchor_x="center",
+        )
+
+    def _draw_merchant_ui(self) -> None:
+        """Draw the merchant purchase overlay."""
+        if self.merchant is None:
+            return
+
+        # Overlay
+        arcade.draw_lrbt_rectangle_filled(
+            150,
+            SCREEN_WIDTH - 150,
+            SCREEN_HEIGHT / 2 - 140,
+            SCREEN_HEIGHT / 2 + 140,
+            (20, 30, 20, 230),
+        )
+
+        cx = SCREEN_WIDTH / 2
+        cy = SCREEN_HEIGHT / 2
+
+        arcade.draw_text(
+            "MERCHANT",
+            cx,
+            cy + 110,
+            (80, 220, 80),
+            28,
+            anchor_x="center",
+        )
+        arcade.draw_text(
+            f"Your XP: {self.player.xp}    Time: {int(self.merchant.timer)}s",
+            cx,
+            cy + 80,
+            arcade.color.WHITE,
+            14,
+            anchor_x="center",
+        )
+
+        items = self.merchant.items
+        for i, (item, price) in enumerate(items):
+            y = cy + 30 - i * 60
+            selected = i == self.merchant_selected
+            color = arcade.color.YELLOW if selected else item.rarity_color
+            can_afford = self.player.xp >= price
+
+            # Item name
+            name_label = f"{item.display_name} [{item.rarity_def.name}]"
+            arcade.draw_text(name_label, 200, y, color, 18)
+
+            # Stats
+            stat_parts = []
+            for stat_name in item.template.base_stats:
+                val = item.stat(stat_name)
+                stat_parts.append(f"+{val:.0f} {stat_name}")
+            extras = []
+            if item.enchantment:
+                edef = ENCHANTMENT_DEFS[item.enchantment]
+                extras.append(f"[{edef.name}]")
+            if item.cursed:
+                extras.append("[Cursed]")
+            info = "  ".join(stat_parts)
+            if extras:
+                info += "  " + " ".join(extras)
+            arcade.draw_text(info, 200, y - 20, (160, 160, 160), 12)
+
+            # Price
+            cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
+            cost_text = f"{price} XP"
+            if selected:
+                cost_text += "  [ENTER]"
+            arcade.draw_text(cost_text, SCREEN_WIDTH - 300, y, cost_color, 16)
+
+        arcade.draw_text(
+            "[ESC] Close",
+            cx,
+            cy - 120,
             (120, 120, 120),
             14,
             anchor_x="center",
@@ -1346,16 +1816,108 @@ class _ItemDrop:
     def draw(self) -> None:
         # Rarity-colored outline ring
         rcolor = self.item.rarity_color
-        arcade.draw_circle_outline(self.x, self.y, 14, rcolor, 2)
+        arcade.draw_circle_outline(self.x, self.y, 28, rcolor, 3)
 
         if self.texture is not None:
             arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, 24, 24)
+                self.texture, arcade.XYWH(self.x, self.y, 48, 48)
             )
         else:
             color = SLOT_COLORS.get(self.item.slot, (200, 200, 200))
-            arcade.draw_circle_filled(self.x, self.y, 8, color)
+            arcade.draw_circle_filled(self.x, self.y, 16, color)
 
         # Cursed indicator (red inner glow)
         if self.item.cursed:
-            arcade.draw_circle_filled(self.x, self.y, 6, (200, 40, 40, 80))
+            arcade.draw_circle_filled(self.x, self.y, 12, (200, 40, 40, 80))
+
+
+# ======================================================================
+# Helper: Merchant NPC
+# ======================================================================
+
+
+class _Merchant:
+    """A temporary merchant NPC in the world."""
+
+    def __init__(
+        self, x: float, y: float, items: List[tuple]
+    ) -> None:
+        self.x = x
+        self.y = y
+        self.items = items  # list of (Item, price_xp)
+        self.timer = MERCHANT_DURATION
+
+    def draw(self) -> None:
+        # Merchant body (green circle with hat)
+        arcade.draw_circle_filled(self.x, self.y, 36, (60, 140, 60))
+        arcade.draw_circle_outline(self.x, self.y, 36, (80, 220, 80), 3)
+        # Hat (triangle)
+        arcade.draw_triangle_filled(
+            self.x - 24, self.y + 28,
+            self.x + 24, self.y + 28,
+            self.x, self.y + 60,
+            (80, 160, 80),
+        )
+        # Eyes
+        arcade.draw_circle_filled(self.x - 10, self.y + 6, 4, (255, 255, 255))
+        arcade.draw_circle_filled(self.x + 10, self.y + 6, 4, (255, 255, 255))
+        # Label
+        arcade.draw_text(
+            "Merchant",
+            self.x,
+            self.y + 68,
+            (80, 220, 80),
+            14,
+            anchor_x="center",
+            anchor_y="center",
+        )
+        # Timer bar
+        ratio = max(0, self.timer / MERCHANT_DURATION)
+        bar_w = 60
+        bx = self.x - bar_w / 2
+        by = self.y - 48
+        arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by, by + 3, (60, 60, 60))
+        arcade.draw_lrbt_rectangle_filled(
+            bx, bx + bar_w * ratio, by, by + 3, (80, 220, 80)
+        )
+
+
+# ======================================================================
+# Helper: Portal event
+# ======================================================================
+
+
+class _Portal:
+    """A portal rift in the world."""
+
+    def __init__(self, x: float, y: float) -> None:
+        self.x = x
+        self.y = y
+        self.activated = False
+        self.pulse = 0.0  # visual pulse timer
+
+    def draw(self) -> None:
+        self.pulse += 0.05
+        pulse_offset = math.sin(self.pulse) * 5
+
+        if not self.activated:
+            # Inactive portal: purple swirling rift
+            r = PORTAL_RADIUS + pulse_offset
+            arcade.draw_circle_filled(self.x, self.y, r, (100, 40, 160, 80))
+            arcade.draw_circle_outline(self.x, self.y, r, (160, 80, 220), 3)
+            arcade.draw_circle_filled(self.x, self.y, r * 0.5, (140, 60, 200, 100))
+            # Label
+            arcade.draw_text(
+                "Portal",
+                self.x,
+                self.y + PORTAL_RADIUS + 12,
+                (160, 80, 220),
+                11,
+                anchor_x="center",
+                anchor_y="center",
+            )
+        else:
+            # Active portal: red pulsing
+            r = PORTAL_RADIUS * 0.7 + pulse_offset
+            arcade.draw_circle_filled(self.x, self.y, r, (160, 40, 40, 60))
+            arcade.draw_circle_outline(self.x, self.y, r, (200, 60, 60), 2)

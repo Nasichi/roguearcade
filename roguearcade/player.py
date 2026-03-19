@@ -10,15 +10,54 @@ import os
 import arcade
 
 from roguearcade.constants import (
+    EQUIPMENT_SLOTS,
     PLAYER_COLOR,
     PLAYER_MAX_HEALTH,
     PLAYER_RADIUS,
     PLAYER_SPEED,
+    SLOT_ARMOR,
+    SLOT_BELT,
+    SLOT_CLOAK,
+    SLOT_FEET,
+    SLOT_HELMET,
+    SLOT_LEGS,
+    SLOT_NECKLACE,
+    SLOT_RING,
+    SLOT_SHOULDERPADS,
     SLOT_SWORD,
     SPRITE_DIR,
 )
 from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
+
+
+# Item texture cache for equipment overlay
+_equip_texture_cache: dict = {}
+
+
+def _get_equip_texture(slot: str) -> Optional[arcade.Texture]:
+    """Load item sprite for a slot (cached)."""
+    if slot not in _equip_texture_cache:
+        path = os.path.join(SPRITE_DIR, f"item_{slot}.png")
+        if os.path.exists(path):
+            _equip_texture_cache[slot] = arcade.load_texture(path)
+        else:
+            _equip_texture_cache[slot] = None
+    return _equip_texture_cache[slot]
+
+
+# Position offsets for equipment slots relative to player center (x_off, y_off, size)
+_EQUIP_OFFSETS = {
+    SLOT_HELMET: (0, 20, 28),
+    SLOT_ARMOR: (0, 0, 32),
+    SLOT_SHOULDERPADS: (0, 10, 28),
+    SLOT_CLOAK: (0, -4, 28),
+    SLOT_BELT: (0, -10, 20),
+    SLOT_LEGS: (0, -20, 24),
+    SLOT_FEET: (0, -30, 20),
+    SLOT_RING: (16, -6, 16),
+    SLOT_NECKLACE: (0, 12, 16),
+}
 
 
 class Player:
@@ -173,17 +212,36 @@ class Player:
             color = (255, 255, 255) if is_flash else PLAYER_COLOR
             arcade.draw_circle_filled(self.x, self.y, self.radius, color)
 
-        # Direction indicator (small dot toward mouse — set externally)
-        # Drawn by the game view since it needs camera info
+        # Draw equipped items on player model
+        self._draw_equipment()
 
         # Sword swing
         if self.attack is not None:
             self.attack.draw()
 
+    def _draw_equipment(self) -> None:
+        """Draw equipped item sprites overlaid on the player."""
+        for slot, offsets in _EQUIP_OFFSETS.items():
+            item = self.equipment.get(slot)
+            if item is None:
+                continue
+            x_off, y_off, sz = offsets
+            tex = _get_equip_texture(slot)
+            if tex is not None:
+                # Draw with rarity-tinted glow behind
+                rcolor = item.rarity_color
+                arcade.draw_circle_filled(
+                    self.x + x_off, self.y + y_off, sz * 0.4,
+                    (*rcolor, 60)
+                )
+                arcade.draw_texture_rect(
+                    tex, arcade.XYWH(self.x + x_off, self.y + y_off, sz, sz)
+                )
+
     def draw_health_bar(self) -> None:
         """Draw health bar above player."""
-        bar_w = 40
-        bar_h = 5
+        bar_w = 80
+        bar_h = 8
         bx = self.x - bar_w / 2
         by = self.y + self.radius + 8
         # Background

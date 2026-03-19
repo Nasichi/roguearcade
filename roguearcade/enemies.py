@@ -49,6 +49,8 @@ class EnemyTemplate:
     is_ranged: bool = False
     projectile_speed: float = 250
     shoot_range: float = 300
+    # For fleeing enemies (treasure goblin)
+    flees: bool = False
 
 
 ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
@@ -56,7 +58,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         name="Slime",
         color=(80, 200, 80),
         sprite_name="slime",
-        radius=12,
+        radius=24,
         base_health=25,
         base_damage=6,
         speed=90,
@@ -66,7 +68,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         name="Skeleton",
         color=(200, 200, 190),
         sprite_name="skeleton",
-        radius=14,
+        radius=28,
         base_health=40,
         base_damage=10,
         speed=110,
@@ -76,7 +78,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         name="Bat",
         color=(160, 80, 180),
         sprite_name="bat",
-        radius=10,
+        radius=20,
         base_health=15,
         base_damage=5,
         speed=180,
@@ -86,7 +88,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         name="Skeleton Archer",
         color=(200, 160, 140),
         sprite_name="archer",
-        radius=13,
+        radius=26,
         base_health=30,
         base_damage=8,
         speed=80,
@@ -95,6 +97,17 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         projectile_speed=280,
         shoot_range=350,
         attack_cooldown=1.8,
+    ),
+    "treasure_goblin": EnemyTemplate(
+        name="Treasure Goblin",
+        color=(255, 215, 0),
+        sprite_name="",
+        radius=22,
+        base_health=60,
+        base_damage=0,
+        speed=240,
+        base_xp=50,
+        flees=True,
     ),
 }
 
@@ -113,7 +126,7 @@ class Projectile:
         self.vx = math.cos(angle) * speed
         self.vy = math.sin(angle) * speed
         self.damage = damage
-        self.radius = 5
+        self.radius = 10
         self.alive = True
         self.lifetime = 3.0  # seconds
 
@@ -179,11 +192,21 @@ class Enemy:
 
         self.alive = True
         self.is_den_spawn: bool = False  # set True for monster den wave enemies
+        self.flees: bool = tmpl.flees
+        self.lifetime: Optional[float] = None  # optional despawn timer
+        self.is_portal_spawn: bool = False  # set True for portal wave enemies
 
     def update(
         self, dt: float, player_x: float, player_y: float
     ) -> Optional[Projectile]:
         """Move toward or attack the player. Returns a Projectile if ranged attack fires."""
+        # Lifetime check
+        if self.lifetime is not None:
+            self.lifetime -= dt
+            if self.lifetime <= 0:
+                self.alive = False
+                return None
+
         dx = player_x - self.x
         dy = player_y - self.y
         dist = math.hypot(dx, dy)
@@ -191,7 +214,12 @@ class Enemy:
         self.attack_timer -= dt
         projectile = None
 
-        if self.is_ranged and dist < self.shoot_range:
+        if self.flees:
+            # Flee behavior: run away from player
+            if dist > 0:
+                self.x -= (dx / dist) * self.speed * dt
+                self.y -= (dy / dist) * self.speed * dt
+        elif self.is_ranged and dist < self.shoot_range:
             # Stay at range, shoot
             if dist < self.shoot_range * 0.5:
                 # Too close — back away
@@ -236,9 +264,9 @@ class Enemy:
             arcade.draw_circle_filled(self.x, self.y, self.radius, self.color)
         # Health bar
         bar_w = self.radius * 2.5
-        bar_h = 4
+        bar_h = 6
         bx = self.x - bar_w / 2
-        by = self.y + self.radius + 4
+        by = self.y + self.radius + 6
         arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by, by + bar_h, (60, 60, 60))
         ratio = max(0, self.health / self.max_health)
         arcade.draw_lrbt_rectangle_filled(
