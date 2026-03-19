@@ -352,6 +352,70 @@ def make_item_necklace():
     save(img, "item_necklace")
 
 
+# ── Landmark sprites (32×32) ────────────────────────────────────────
+
+def make_landmark_shrine():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    stone = (60, 200, 200)
+    dark = (40, 150, 150)
+    # Base pedestal
+    d.rectangle([6, 22, 26, 28], fill=dark)
+    d.rectangle([8, 20, 24, 22], fill=stone)
+    # Pillar
+    d.rectangle([13, 6, 19, 20], fill=stone)
+    # Cross top
+    d.rectangle([9, 4, 23, 8], fill=stone)
+    d.rectangle([14, 0, 18, 10], fill=stone)
+    # Glow
+    d.ellipse([10, 10, 22, 22], fill=(60, 220, 220, 60))
+    save(img, "landmark_shrine")
+
+
+def make_landmark_vault():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    gold = (220, 200, 60)
+    wood = (140, 90, 40)
+    dark = (100, 60, 20)
+    # Chest body
+    d.rectangle([4, 14, 28, 28], fill=wood)
+    # Chest lid
+    d.rectangle([4, 10, 28, 16], fill=(160, 110, 50))
+    d.arc([4, 4, 28, 18], 180, 360, fill=dark, width=2)
+    # Metal bands
+    d.rectangle([4, 14, 28, 16], fill=dark)
+    d.rectangle([4, 22, 28, 24], fill=dark)
+    # Lock
+    d.rectangle([13, 16, 19, 22], fill=gold)
+    d.rectangle([14, 17, 18, 21], fill=(40, 30, 10))
+    # Sparkle
+    d.point([8, 8], fill=(255, 255, 200))
+    d.point([24, 6], fill=(255, 255, 200))
+    save(img, "landmark_vault")
+
+
+def make_landmark_den():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    bone = (200, 60, 60)
+    dark = (150, 40, 40)
+    # Cave mouth shape
+    d.ellipse([2, 8, 30, 30], fill=dark)
+    d.ellipse([4, 10, 28, 28], fill=(40, 20, 20))
+    # Skull decoration
+    d.ellipse([10, 2, 22, 14], fill=bone)
+    # Eye sockets
+    d.rectangle([12, 6, 15, 10], fill=(40, 20, 20))
+    d.rectangle([17, 6, 20, 10], fill=(40, 20, 20))
+    # Teeth
+    d.polygon([(12, 12), (13, 15), (14, 12)], fill=bone)
+    d.polygon([(18, 12), (19, 15), (20, 12)], fill=bone)
+    # Red glow from inside
+    d.ellipse([10, 16, 22, 26], fill=(100, 20, 10, 80))
+    save(img, "landmark_den")
+
+
 if __name__ == "__main__":
     print("Generating sprites...")
     make_player()
@@ -369,4 +433,7 @@ if __name__ == "__main__":
     make_item_feet()
     make_item_ring()
     make_item_necklace()
+    make_landmark_shrine()
+    make_landmark_vault()
+    make_landmark_den()
     print("Done!")

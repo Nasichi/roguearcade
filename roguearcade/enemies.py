@@ -178,6 +178,7 @@ class Enemy:
         self.attack_timer: float = 0.0
 
         self.alive = True
+        self.is_den_spawn: bool = False  # set True for monster den wave enemies
 
     def update(
         self, dt: float, player_x: float, player_y: float
@@ -256,8 +257,12 @@ def difficulty_at(x: float, y: float) -> float:
     return dist / DIFFICULTY_SCALE_DISTANCE
 
 
-def choose_template(difficulty: float) -> str:
-    """Choose an enemy template weighted by difficulty."""
+def choose_template(difficulty: float, biome_weights: Dict[str, float] | None = None) -> str:
+    """Choose an enemy template weighted by difficulty and biome.
+
+    *biome_weights* is an optional dict mapping template id to a multiplier
+    that comes from the current biome definition.
+    """
     # At low difficulty, mostly slimes & bats; archers & skeletons appear later
     weights: Dict[str, float] = {
         "slime": max(0, 10 - difficulty),
@@ -265,6 +270,11 @@ def choose_template(difficulty: float) -> str:
         "skeleton": max(0, difficulty * 2 - 1),
         "archer": max(0, difficulty * 1.5 - 2),
     }
+    # Apply biome multipliers
+    if biome_weights:
+        for tid, mult in biome_weights.items():
+            if tid in weights:
+                weights[tid] *= mult
     total = sum(weights.values())
     if total == 0:
         return "skeleton"
@@ -281,6 +291,7 @@ def spawn_enemies(
     enemies: List[Enemy],
     player_x: float,
     player_y: float,
+    biome_weights: Dict[str, float] | None = None,
 ) -> None:
     """Maintain the enemy population around the player."""
     if len(enemies) >= MAX_ENEMIES:
@@ -294,7 +305,7 @@ def spawn_enemies(
         ey = player_y + math.sin(angle) * dist
 
         diff = difficulty_at(ex, ey)
-        tid = choose_template(diff)
+        tid = choose_template(diff, biome_weights)
         enemies.append(Enemy(tid, ex, ey, diff))
 
 

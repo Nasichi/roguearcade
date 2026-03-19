@@ -71,5 +71,8 @@ SLOT_COLORS = {
 # Sprite paths
 SPRITE_DIR = "assets/sprites"
 
+# Hazard damage tick rate (seconds between damage ticks)
+HAZARD_DAMAGE_TICK = 0.5
+
 # Save file
 SAVE_FILE = "save.json"

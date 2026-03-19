@@ -9,8 +9,16 @@ from typing import List, Optional
 import arcade
 import arcade.key as keys
 
+from roguearcade.biomes import (
+    HAZARD_RADIUS,
+    biome_at,
+    generate_landmarks,
+    get_visible_hazards,
+    player_hazard,
+)
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
+    HAZARD_DAMAGE_TICK,
     ITEM_DROP_CHANCE,
     MAX_ENEMIES,
     SCREEN_HEIGHT,
@@ -24,7 +32,9 @@ from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
     Projectile,
+    choose_template,
     despawn_far_enemies,
+    difficulty_at,
     spawn_enemies,
 )
 from roguearcade.items import (
@@ -222,6 +232,16 @@ class GameView(arcade.View):
         self.mouse_world_x = 0.0
         self.mouse_world_y = 0.0
 
+        # Biome / world systems
+        self.landmarks: List[Landmark] = generate_landmarks()
+        self.hazard_damage_timer: float = 0.0
+        # For den landmarks: track active den waves
+        self.active_den: Optional[Landmark] = None
+        self.den_enemies_remaining: int = 0
+        # Notification text (e.g., "Healed at shrine!")
+        self.notification_text: str = ""
+        self.notification_timer: float = 0.0
+
     def on_show_view(self) -> None:
         arcade.set_background_color((30, 30, 40))
         self.camera = arcade.camera.Camera2D()
@@ -389,6 +409,13 @@ class GameView(arcade.View):
         if self.mouse_held:
             self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
 
+        # Apply hazard speed modifier
+        hazard = player_hazard(self.player.x, self.player.y)
+        if hazard is not None:
+            self.player.speed_multiplier = hazard.speed_multiplier
+        else:
+            self.player.speed_multiplier = 1.0
+
         self.player.update(dt)
 
         # Clamp player to world bounds
@@ -396,10 +423,28 @@ class GameView(arcade.View):
         self.player.x = max(-ws, min(ws, self.player.x))
         self.player.y = max(-ws, min(ws, self.player.y))
 
-        # Spawn / despawn enemies
+        # Hazard damage (periodic ticks)
+        if hazard is not None:
+            self.hazard_damage_timer -= dt
+            if self.hazard_damage_timer <= 0:
+                self.player.take_hazard_damage(hazard.damage_per_second * HAZARD_DAMAGE_TICK)
+                self.hazard_damage_timer = HAZARD_DAMAGE_TICK
+        else:
+            self.hazard_damage_timer = 0.0
+
+        # Landmark interactions
+        self._check_landmarks()
+
+        # Notification timer
+        if self.notification_timer > 0:
+            self.notification_timer -= dt
+
+        # Spawn / despawn enemies (biome-aware)
+        current_biome = biome_at(self.player.x, self.player.y)
         self.spawn_timer -= dt
         if self.spawn_timer <= 0:
-            spawn_enemies(self.enemies, self.player.x, self.player.y)
+            spawn_enemies(self.enemies, self.player.x, self.player.y,
+                          current_biome.enemy_weights)
             despawn_far_enemies(self.enemies, self.player.x, self.player.y)
             self.spawn_timer = 0.5
 
@@ -448,6 +493,11 @@ class GameView(arcade.View):
                 self.total_xp_earned += enemy.xp_reward
                 self.enemies_killed += 1
                 self._try_drop_item(enemy)
+                # Track den wave kills
+                if self.active_den is not None and enemy.is_den_spawn:
+                    self.den_enemies_remaining -= 1
+                    if self.den_enemies_remaining <= 0:
+                        self._complete_den()
         self.enemies = alive_enemies
 
         # Pick up item drops
@@ -470,6 +520,9 @@ class GameView(arcade.View):
         # Check death
         if self.player.health <= 0:
             self._on_death()
+
+        # Update background color to match biome
+        arcade.set_background_color(current_biome.bg_color)
 
         # Camera follow
         if self.camera is not None:
@@ -502,6 +555,97 @@ class GameView(arcade.View):
         # Show death screen
         self.window.show_view(DeathView(self.total_xp_earned, self.enemies_killed))
 
+    def _check_landmarks(self) -> None:
+        """Check if the player is near any unused landmark and trigger it."""
+        if self.active_den is not None:
+            return  # don't trigger landmarks during a den wave
+
+        for lm in self.landmarks:
+            if lm.used:
+                continue
+            dist = math.hypot(lm.x - self.player.x, lm.y - self.player.y)
+            if dist < lm.defn.radius + self.player.radius:
+                self._activate_landmark(lm)
+                break
+
+    def _activate_landmark(self, lm: Landmark) -> None:
+        """Trigger a landmark's effect."""
+        ltype = lm.defn.landmark_type
+
+        if ltype == "shrine":
+            # Full heal
+            self.player.health = self.player.max_health
+            lm.used = True
+            self._show_notification("Shrine: Health restored!")
+
+        elif ltype == "vault":
+            # Drop 2-3 items
+            lm.used = True
+            num_drops = random.randint(2, 3)
+            equipped_tids = {
+                item.template_id for _, item in self.equipment.equipped_items()
+            }
+            candidates = [
+                tid for tid, tmpl in ITEM_TEMPLATES.items()
+                if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
+            ]
+            for i in range(min(num_drops, len(candidates))):
+                tid = random.choice(candidates)
+                candidates.remove(tid)
+                item = Item(template_id=tid, level=1)
+                offset_angle = random.uniform(0, 2 * math.pi)
+                ox = lm.x + math.cos(offset_angle) * 30
+                oy = lm.y + math.sin(offset_angle) * 30
+                self.item_drops.append(_ItemDrop(ox, oy, item))
+            self._show_notification("Vault: Treasure found!")
+
+        elif ltype == "den":
+            # Spawn a wave of enemies around the den
+            lm.used = True
+            self.active_den = lm
+            wave_size = random.randint(6, 10)
+            self.den_enemies_remaining = wave_size
+            diff = difficulty_at(lm.x, lm.y)
+            biome = biome_at(lm.x, lm.y)
+            for _ in range(wave_size):
+                angle = random.uniform(0, 2 * math.pi)
+                d = random.uniform(60, 120)
+                ex = lm.x + math.cos(angle) * d
+                ey = lm.y + math.sin(angle) * d
+                tid = choose_template(diff, biome.enemy_weights)
+                enemy = Enemy(tid, ex, ey, diff)
+                enemy.is_den_spawn = True
+                self.enemies.append(enemy)
+            self._show_notification("Monster Den: Defeat all enemies!")
+
+    def _complete_den(self) -> None:
+        """Called when all den wave enemies are defeated."""
+        den = self.active_den
+        self.active_den = None
+        if den is None:
+            return
+        # Guaranteed item drop
+        equipped_tids = {
+            item.template_id for _, item in self.equipment.equipped_items()
+        }
+        candidates = [
+            tid for tid, tmpl in ITEM_TEMPLATES.items()
+            if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
+        ]
+        if candidates:
+            tid = random.choice(candidates)
+            item = Item(template_id=tid, level=max(1, int(math.hypot(den.x, den.y) / 1000)))
+            self.item_drops.append(_ItemDrop(den.x, den.y, item))
+        # Bonus XP
+        bonus = int(50 * max(1, math.hypot(den.x, den.y) / 1000))
+        self.player.xp += bonus
+        self.total_xp_earned += bonus
+        self._show_notification(f"Den cleared! +{bonus} XP")
+
+    def _show_notification(self, text: str) -> None:
+        self.notification_text = text
+        self.notification_timer = 3.0
+
     # ------------------------------------------------------------------
     # Draw
     # ------------------------------------------------------------------
@@ -515,6 +659,12 @@ class GameView(arcade.View):
 
         # Ground grid
         self._draw_ground()
+
+        # Hazard zones
+        self._draw_hazards()
+
+        # Landmarks
+        self._draw_landmarks()
 
         # Item drops
         for drop in self.item_drops:
@@ -538,6 +688,19 @@ class GameView(arcade.View):
 
         self._draw_hud()
 
+        # Notification
+        if self.notification_timer > 0:
+            alpha = min(255, int(255 * min(1.0, self.notification_timer)))
+            arcade.draw_text(
+                self.notification_text,
+                SCREEN_WIDTH / 2,
+                SCREEN_HEIGHT - 60,
+                (*arcade.color.YELLOW[:3], alpha),
+                20,
+                anchor_x="center",
+                anchor_y="center",
+            )
+
         if self.upgrade_open:
             self._draw_upgrade_menu()
 
@@ -545,12 +708,11 @@ class GameView(arcade.View):
             self._draw_swap_prompt()
 
     def _draw_ground(self) -> None:
-        """Minimal grid so the player can see movement."""
+        """Draw grid with biome-colored tint."""
         spacing = 200
         cam = self.camera
         if cam is None:
             return
-        # Compute visible world bounds from camera center
         view_left = cam.position.x - SCREEN_WIDTH / 2
         view_bottom = cam.position.y - SCREEN_HEIGHT / 2
         view_right = cam.position.x + SCREEN_WIDTH / 2
@@ -559,15 +721,118 @@ class GameView(arcade.View):
         left = int(view_left // spacing) * spacing
         bottom = int(view_bottom // spacing) * spacing
 
+        # Draw biome ground tint per cell
         for gx in range(left, int(view_right) + spacing, spacing):
-            arcade.draw_line(gx, view_bottom, gx, view_top, (50, 50, 60), 1)
+            for gy in range(bottom, int(view_top) + spacing, spacing):
+                cx = gx + spacing / 2
+                cy = gy + spacing / 2
+                biome = biome_at(cx, cy)
+                tint = biome.ground_tint
+                if tint[3] > 0:
+                    arcade.draw_lrbt_rectangle_filled(
+                        gx, gx + spacing, gy, gy + spacing, tint
+                    )
+
+        # Grid lines using player's current biome color
+        player_biome = biome_at(self.player.x, self.player.y)
+        grid_color = player_biome.grid_color
+
+        for gx in range(left, int(view_right) + spacing, spacing):
+            arcade.draw_line(gx, view_bottom, gx, view_top, grid_color, 1)
         for gy in range(bottom, int(view_top) + spacing, spacing):
-            arcade.draw_line(view_left, gy, view_right, gy, (50, 50, 60), 1)
+            arcade.draw_line(view_left, gy, view_right, gy, grid_color, 1)
 
         # Draw origin crosshair (spawn)
         if view_left < 20 and view_right > -20 and view_bottom < 20 and view_top > -20:
             arcade.draw_line(-20, 0, 20, 0, (100, 100, 40), 2)
             arcade.draw_line(0, -20, 0, 20, (100, 100, 40), 2)
+
+    def _draw_hazards(self) -> None:
+        """Draw environmental hazard patches in the viewport."""
+        cam = self.camera
+        if cam is None:
+            return
+        vl = cam.position.x - SCREEN_WIDTH / 2
+        vb = cam.position.y - SCREEN_HEIGHT / 2
+        vr = cam.position.x + SCREEN_WIDTH / 2
+        vt = cam.position.y + SCREEN_HEIGHT / 2
+
+        for hx, hy, hdef in get_visible_hazards(vl, vb, vr, vt):
+            arcade.draw_circle_filled(hx, hy, HAZARD_RADIUS, hdef.color)
+            # Inner detail
+            inner_color = (hdef.color[0], hdef.color[1], hdef.color[2],
+                           min(255, hdef.color[3] + 40))
+            arcade.draw_circle_filled(hx, hy, HAZARD_RADIUS * 0.5, inner_color)
+
+    def _draw_landmarks(self) -> None:
+        """Draw landmarks visible in the viewport."""
+        cam = self.camera
+        if cam is None:
+            return
+        vl = cam.position.x - SCREEN_WIDTH / 2 - 60
+        vb = cam.position.y - SCREEN_HEIGHT / 2 - 60
+        vr = cam.position.x + SCREEN_WIDTH / 2 + 60
+        vt = cam.position.y + SCREEN_HEIGHT / 2 + 60
+
+        for lm in self.landmarks:
+            if lm.x < vl or lm.x > vr or lm.y < vb or lm.y > vt:
+                continue
+            defn = lm.defn
+            if lm.used:
+                # Greyed out
+                color = (80, 80, 80)
+                outline = (60, 60, 60)
+            else:
+                color = defn.color
+                outline = (
+                    min(255, color[0] + 40),
+                    min(255, color[1] + 40),
+                    min(255, color[2] + 40),
+                )
+
+            # Draw landmark structure
+            r = defn.radius
+            # Base platform
+            arcade.draw_circle_filled(lm.x, lm.y, r, (*color, 60))
+            arcade.draw_circle_outline(lm.x, lm.y, r, outline, 2)
+
+            # Icon based on type
+            if defn.landmark_type == "shrine":
+                # Cross shape
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 3, lm.x + 3, lm.y - 12, lm.y + 12, color)
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 10, lm.x + 10, lm.y - 3, lm.y + 3, color)
+            elif defn.landmark_type == "vault":
+                # Chest shape
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 12, lm.x + 12, lm.y - 8, lm.y + 8, color)
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 12, lm.x + 12, lm.y + 2, lm.y + 8,
+                    (min(255, color[0] + 20), min(255, color[1] + 20), min(255, color[2] + 20)))
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 3, lm.x + 3, lm.y - 2, lm.y + 4, outline)
+            elif defn.landmark_type == "den":
+                # Skull-like shape
+                arcade.draw_circle_filled(lm.x, lm.y + 4, 10, color)
+                arcade.draw_lrbt_rectangle_filled(
+                    lm.x - 6, lm.x + 6, lm.y - 10, lm.y - 2, color)
+                # Eyes
+                eye_color = (40, 40, 40) if not lm.used else (60, 60, 60)
+                arcade.draw_circle_filled(lm.x - 4, lm.y + 6, 3, eye_color)
+                arcade.draw_circle_filled(lm.x + 4, lm.y + 6, 3, eye_color)
+
+            # Label
+            if not lm.used:
+                arcade.draw_text(
+                    defn.name,
+                    lm.x,
+                    lm.y + r + 8,
+                    color,
+                    10,
+                    anchor_x="center",
+                    anchor_y="center",
+                )
 
     def _draw_hud(self) -> None:
         """Heads-up display in screen space."""
@@ -617,6 +882,16 @@ class GameView(arcade.View):
             by - 70,
             (140, 140, 140),
             12,
+        )
+
+        # Biome name
+        current_biome = biome_at(self.player.x, self.player.y)
+        arcade.draw_text(
+            current_biome.name,
+            bx,
+            by - 92,
+            current_biome.grid_color,
+            13,
         )
 
         # Equipment summary (right side)

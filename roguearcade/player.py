@@ -55,6 +55,9 @@ class Player:
         self.invincible_timer: float = 0.0
         self.invincible_duration: float = 0.5
 
+        # Speed multiplier (e.g., reduced by hazards)
+        self.speed_multiplier: float = 1.0
+
         # Sprite
         self.texture: arcade.Texture | None = None
         path = os.path.join(SPRITE_DIR, "player.png")
@@ -110,6 +113,12 @@ class Player:
         self.invincible_timer = self.invincible_duration
         return reduced
 
+    def take_hazard_damage(self, raw_damage: float) -> float:
+        """Apply environmental hazard damage (ignores invincibility frames, reduced by armor)."""
+        reduced = max(1, raw_damage - self.armor * 0.5)
+        self.health -= reduced
+        return reduced
+
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
@@ -122,8 +131,8 @@ class Player:
         if length > 0:
             dx /= length
             dy /= length
-        self.x += dx * self.speed * dt
-        self.y += dy * self.speed * dt
+        self.x += dx * self.speed * self.speed_multiplier * dt
+        self.y += dy * self.speed * self.speed_multiplier * dt
 
         # Attack
         if self.attack is not None:
