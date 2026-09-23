@@ -23,10 +23,11 @@ SWORD_BASE_ARC = 90  # degrees
 SWORD_SWING_DURATION = 0.25  # seconds
 
 # Enemy
-ENEMY_SPAWN_RADIUS_MIN = 400
-ENEMY_SPAWN_RADIUS_MAX = 700
+# Spawn just outside the visible screen (half-diagonal ~990 px) so enemies walk in
+ENEMY_SPAWN_RADIUS_MIN = 1000
+ENEMY_SPAWN_RADIUS_MAX = 1300
 MAX_ENEMIES = 100
-ENEMY_DESPAWN_DISTANCE = 1200
+ENEMY_DESPAWN_DISTANCE = 1800  # keep well beyond the spawn ring
 
 # Difficulty scaling: per 1000 pixels from spawn
 DIFFICULTY_SCALE_DISTANCE = 1000

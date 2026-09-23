@@ -260,7 +260,21 @@ class Projectile:
             self.alive = False
 
     def draw(self) -> None:
-        arcade.draw_circle_filled(self.x, self.y, self.radius, (255, 100, 50))
+        # Hot pink so shots stand out from fire/lava/poison effects and every biome
+        speed = math.hypot(self.vx, self.vy) or 1.0
+        dx, dy = self.vx / speed, self.vy / speed
+        # Trail behind the shot (shows its direction)
+        for i in range(1, 6):
+            back = i * 11
+            arcade.draw_circle_filled(
+                self.x - dx * back, self.y - dy * back, self.radius * (1.05 - i * 0.14),
+                (255, 90, 150, 200 - i * 32),
+            )
+        pulse = math.sin(self.lifetime * 20) * 3
+        arcade.draw_circle_filled(self.x, self.y, self.radius * 2 + pulse, (255, 60, 120, 70))
+        arcade.draw_circle_filled(self.x, self.y, self.radius + 2, (45, 0, 20))
+        arcade.draw_circle_filled(self.x, self.y, self.radius, (255, 80, 135))
+        arcade.draw_circle_filled(self.x, self.y, self.radius * 0.5, (255, 235, 245))
 
 
 # ---------------------------------------------------------------------------
