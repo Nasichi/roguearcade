@@ -1,7 +1,8 @@
 """Inventory screen, item-swap prompt and loot indicators (screen-space UI).
 
-Pure drawing: these functions read game state and draw it; input handling
-stays in ``GameView``.
+These functions read game state and draw it.  Buttons are registered on the
+given :class:`~roguearcade.buttons.ClickMap` with action tuples; ``GameView``
+decides what each action does (keyboard shortcuts map to the same actions).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 
 import arcade
 
+from roguearcade.buttons import ClickMap, draw_button, draw_hover_frame
 from roguearcade.comparison import (
     DISPLAY_STATS,
     DOWNGRADE,
@@ -129,11 +131,12 @@ def _signed(value: float) -> str:
 # --- Inventory screen ------------------------------------------------------------
 
 
-def draw_inventory(player: "Player", selected: int) -> None:
+def draw_inventory(player: "Player", selected: int, clicks: ClickMap) -> None:
     """Full-screen inventory: slot list, item details, character sheet."""
     W, H = SCREEN_WIDTH, SCREEN_HEIGHT
     arcade.draw_lrbt_rectangle_filled(0, W, 0, H, (0, 0, 0, 200))
     _panel(40, W - 40, 40, H - 40, BG)
+    clicks.add_modal()
 
     _text("INVENTORY", 80, H - 95, ACCENT, 26, bold=True)
     _text(f"XP {player.xp}", W - 80, H - 95, ACCENT, 18, anchor_x="right")
@@ -141,16 +144,17 @@ def draw_inventory(player: "Player", selected: int) -> None:
 
     top, bottom = H - 135, 110
     slot = EQUIPMENT_SLOTS[selected]
-    _draw_slot_list(player, selected, 70, 640, bottom, top)
-    _draw_details(player, slot, 670, 1190, bottom, top)
+    _draw_slot_list(player, selected, 70, 640, bottom, top, clicks)
+    _draw_details(player, slot, 670, 1190, bottom, top, clicks)
     _draw_character(player, 1220, W - 70, bottom, top)
 
-    _text("[W/S] Select      [ENTER] Upgrade / open sword      [TAB] Close",
-          W / 2, 68, TEXT_DIM, 13, anchor_x="center")
+    _text("Click an item to upgrade it  ·  [W/S] + [ENTER] also work",
+          70, 68, TEXT_DIM, 13)
+    draw_button(clicks, W - 230, W - 70, 54, 94, "Close  [TAB]", ("inv_close",))
 
 
 def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
-                    bottom: float, top: float) -> None:
+                    bottom: float, top: float, clicks: ClickMap) -> None:
     _panel(left, right, bottom, top)
     _heading("Equipment", left + 16, top - 24)
     row_h = (top - bottom - 40) / len(EQUIPMENT_SLOTS)
@@ -163,6 +167,8 @@ def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
         if i == selected:
             arcade.draw_lrbt_rectangle_filled(left + 6, right - 6, row_bottom, row_top, ROW_SELECTED)
             arcade.draw_lrbt_rectangle_filled(left + 6, left + 10, row_bottom, row_top, ACCENT)
+        hover = draw_hover_frame(clicks, left + 6, right - 6, row_bottom, row_top,
+                                 ("inv_row", i))
         item = player.equipment.get(slot)
         name_x = left + 76
         _text(slot_label(slot), name_x, mid + 6, TEXT_FAINT, 11)
@@ -171,7 +177,8 @@ def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
             _text("Sword", name_x, mid - 14, TEXT, 16)
             lv = " ".join(f"{SWORD_STAT_DEFS[s].display_name[0]}{su.stat_levels.get(s, 1)}"
                           for s in SWORD_STAT_DEFS)
-            _text(lv, right - 18, mid - 5, TEXT_DIM, 13, anchor_x="right")
+            _text("Click to open upgrades" if hover else lv, right - 18, mid - 5,
+                  ACCENT if hover else TEXT_DIM, 13, anchor_x="right")
             continue
         if item is None:
             _text("— empty —", name_x, mid - 14, TEXT_FAINT, 15)
@@ -179,6 +186,12 @@ def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
         _icon(item.slot, left + 42, mid, 42, glow=item.rarity_color)
         _text(item.display_name, name_x, mid - 14, item.rarity_color, 15)
         _text(f"Lv {item.level}", right - 18, mid + 4, TEXT, 14, anchor_x="right")
+        if hover:
+            cost = item.upgrade_cost()
+            affordable = player.xp >= cost
+            _text(f"Click: upgrade for {cost} XP" if affordable else f"Need {cost} XP",
+                  right - 18, mid - 16, GOOD if affordable else BAD, 11, anchor_x="right")
+            continue
         tags = []
         if item.set_id in ITEM_SETS:
             sdef = ITEM_SETS[item.set_id]
@@ -193,13 +206,15 @@ def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
 
 
 def _draw_details(player: "Player", slot: str, left: float, right: float,
-                  bottom: float, top: float) -> None:
+                  bottom: float, top: float, clicks: ClickMap) -> None:
     _panel(left, right, bottom, top)
     x, width = left + 20, right - left - 40
     item = player.equipment.get(slot)
 
     if slot == SLOT_SWORD:
         _draw_sword_details(player, x, width, bottom, top)
+        draw_button(clicks, x, right - 20, bottom + 16, bottom + 56,
+                    "Open sword upgrades  [ENTER]", ("open_sword",), accent=ACCENT)
         return
     if item is None:
         _heading(slot_label(slot), x, top - 24)
@@ -256,8 +271,9 @@ def _draw_details(player: "Player", slot: str, left: float, right: float,
           anchor_x="right")
     gains = compare_item(player, next_level, slot)
     _wrapped(f"Gives {gains.summary()}", x, box_top - 42, width, TEXT_DIM, 12)
-    _text("[ENTER] Upgrade" if affordable else "Not enough XP", x, bottom + 26,
-          ACCENT if affordable else TEXT_FAINT, 13)
+    draw_button(clicks, x, x + 260, bottom + 20, bottom + 54,
+                "Upgrade  [ENTER]" if affordable else "Not enough XP",
+                ("inv_upgrade", slot), enabled=affordable, accent=GOOD)
 
 
 def _draw_sword_details(player: "Player", x: float, width: float,
@@ -283,7 +299,6 @@ def _draw_sword_details(player: "Player", x: float, width: float,
               GOOD if owned else TEXT_FAINT, 14)
         y -= 18
         y -= _wrapped(sdef.description, x + 12, y + 14, width - 12, TEXT_DIM, 12) - 10
-    _text("[ENTER] Open sword upgrades", x, bottom + 26, ACCENT, 13)
 
 
 def _draw_character(player: "Player", left: float, right: float,
@@ -344,13 +359,15 @@ def _draw_character(player: "Player", left: float, right: float,
 # --- Swap prompt --------------------------------------------------------------------
 
 
-def draw_swap_prompt(cmp: ItemComparison, can_switch_slot: bool, salvage_xp: int) -> None:
+def draw_swap_prompt(cmp: ItemComparison, can_switch_slot: bool, salvage_xp: int,
+                     clicks: ClickMap) -> None:
     """Side-by-side comparison of the equipped and the found item."""
     W, H = SCREEN_WIDTH, SCREEN_HEIGHT
     cx = W / 2
     left, right, bottom, top = cx - 600, cx + 600, H / 2 - 320, H / 2 + 300
     arcade.draw_lrbt_rectangle_filled(0, W, 0, H, (0, 0, 0, 110))
     _panel(left, right, bottom, top, BG)
+    clicks.add_modal()
 
     # Title + verdict badge
     verdict = cmp.verdict
@@ -368,8 +385,9 @@ def draw_swap_prompt(cmp: ItemComparison, can_switch_slot: bool, salvage_xp: int
     # Item cards
     card_top, card_bottom = top - 92, top - 330
     _item_card(cmp.current, f"EQUIPPED  ({slot_label(cmp.slot)})", left + 24, cx - 12,
-               card_bottom, card_top)
-    _item_card(cmp.new, "FOUND", cx + 12, right - 24, card_bottom, card_top)
+               card_bottom, card_top, clicks, ("swap", "leave"), "Click to keep")
+    _item_card(cmp.new, "FOUND", cx + 12, right - 24, card_bottom, card_top,
+               clicks, ("swap", "equip"), "Click to equip")
 
     # Character stat changes
     y = card_bottom - 30
@@ -402,17 +420,29 @@ def draw_swap_prompt(cmp: ItemComparison, can_switch_slot: bool, salvage_xp: int
     if effect_rows:
         _heading("Effects", ex, card_bottom - 30)
 
-    hint = f"[Y] Equip      [N] Leave it      [X] Salvage (+{salvage_xp} XP)"
+    buttons = [("Equip  [Y]", ("swap", "equip"), GOOD),
+               ("Leave it  [N]", ("swap", "leave"), None),
+               (f"Salvage +{salvage_xp} XP  [X]", ("swap", "salvage"), ACCENT)]
     if can_switch_slot:
-        hint += "      [C] Other slot"
-    _text(hint, cx, bottom + 24, TEXT_DIM, 14, anchor_x="center")
+        buttons.append(("Other slot  [C]", ("swap", "other_slot"), None))
+    bw, gap = 230, 16
+    bx = cx - (len(buttons) * bw + (len(buttons) - 1) * gap) / 2
+    for label, action, accent in buttons:
+        draw_button(clicks, bx, bx + bw, bottom + 18, bottom + 58, label, action,
+                    accent=accent)
+        bx += bw + gap
 
 
 def _item_card(item: Optional[Item], title: str, left: float, right: float,
-               bottom: float, top: float) -> None:
+               bottom: float, top: float, clicks: ClickMap, action: tuple,
+               caption: str) -> None:
+    """An item summary card; clicking it runs *action*."""
     _panel(left, right, bottom, top)
+    hover = draw_hover_frame(clicks, left, right, bottom, top, action, border=3)
     x, width = left + 16, right - left - 32
     _heading(title, x, top - 22)
+    _text(caption, right - 16, top - 22, ACCENT if hover else TEXT_FAINT, 11,
+          anchor_x="right", bold=hover)
     if item is None:
         _text("— empty slot —", x, top - 56, TEXT_FAINT, 16)
         return

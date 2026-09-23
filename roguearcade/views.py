@@ -51,6 +51,7 @@ from roguearcade.constants import (
 )
 from roguearcade.consumables import CONSUMABLE_DEFS, roll_consumable
 from roguearcade.perks import PERK_DEFS, roll_perk_choices
+from roguearcade.buttons import ClickMap, draw_button, draw_hover_frame
 from roguearcade.comparison import best_comparison, compare_item
 from roguearcade.inventory_ui import (
     draw_drop_indicator,
@@ -94,11 +95,50 @@ from roguearcade.player import Player
 # ======================================================================
 
 
-class MenuView(arcade.View):
+class _OptionMenuView(arcade.View):
+    """A vertical list of option buttons: keyboard (W/S + ENTER) or mouse."""
+
+    options: List[str] = []
+
     def __init__(self) -> None:
         super().__init__()
-        self.selected = 0  # 0 = Start, 1 = Quit
-        self.options = ["Start Game", "Quit"]
+        self.selected = 0
+        self.clicks = ClickMap()
+
+    def _activate(self, index: int) -> None:
+        raise NotImplementedError
+
+    def _draw_options(self, cx: float, top: float, width: float = 320,
+                      height: float = 54, gap: float = 16) -> None:
+        self.clicks.clear()
+        for i, label in enumerate(self.options):
+            t = top - i * (height + gap)
+            draw_button(self.clicks, cx - width / 2, cx + width / 2, t - height, t, label,
+                        ("option", i), size=22,
+                        accent=arcade.color.YELLOW[:3] if i == self.selected else None)
+
+    def on_key_press(self, key: int, modifiers: int) -> None:
+        if key in (keys.UP, keys.W):
+            self.selected = (self.selected - 1) % len(self.options)
+        elif key in (keys.DOWN, keys.S):
+            self.selected = (self.selected + 1) % len(self.options)
+        elif key in (keys.RETURN, keys.SPACE):
+            self._activate(self.selected)
+
+    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
+        self.clicks.mouse_x, self.clicks.mouse_y = x, y
+        action = self.clicks.hit(x, y)
+        if action is not None:
+            self.selected = action[1]
+
+    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
+        action = self.clicks.hit(x, y)
+        if button == arcade.MOUSE_BUTTON_LEFT and action is not None:
+            self._activate(action[1])
+
+
+class MenuView(_OptionMenuView):
+    options = ["Start Game", "Quit"]
 
     def on_show_view(self) -> None:
         arcade.set_background_color((20, 20, 30))
@@ -118,21 +158,9 @@ class MenuView(arcade.View):
             anchor_y="center",
             font_name="Kenney Future",
         )
-
-        for i, label in enumerate(self.options):
-            color = arcade.color.YELLOW if i == self.selected else arcade.color.WHITE
-            arcade.draw_text(
-                label,
-                cx,
-                cy - i * 50,
-                color,
-                28,
-                anchor_x="center",
-                anchor_y="center",
-            )
-
+        self._draw_options(cx, cy + 30)
         arcade.draw_text(
-            "Use UP/DOWN and ENTER to select",
+            "Click an option, or use UP/DOWN and ENTER",
             cx,
             60,
             (150, 150, 150),
@@ -140,16 +168,11 @@ class MenuView(arcade.View):
             anchor_x="center",
         )
 
-    def on_key_press(self, key: int, modifiers: int) -> None:
-        if key in (keys.UP, keys.W):
-            self.selected = (self.selected - 1) % len(self.options)
-        elif key in (keys.DOWN, keys.S):
-            self.selected = (self.selected + 1) % len(self.options)
-        elif key in (keys.RETURN, keys.SPACE):
-            if self.selected == 0:
-                self.window.show_view(GameView())
-            else:
-                arcade.exit()
+    def _activate(self, index: int) -> None:
+        if index == 0:
+            self.window.show_view(GameView())
+        else:
+            arcade.exit()
 
 
 # ======================================================================
@@ -157,13 +180,13 @@ class MenuView(arcade.View):
 # ======================================================================
 
 
-class DeathView(arcade.View):
+class DeathView(_OptionMenuView):
+    options = ["Restart", "Main Menu", "Quit"]
+
     def __init__(self, xp_earned: int, enemies_killed: int) -> None:
         super().__init__()
         self.xp_earned = xp_earned
         self.enemies_killed = enemies_killed
-        self.selected = 0
-        self.options = ["Restart", "Main Menu", "Quit"]
 
     def on_show_view(self) -> None:
         arcade.set_background_color((40, 10, 10))
@@ -192,31 +215,15 @@ class DeathView(arcade.View):
             anchor_x="center",
             anchor_y="center",
         )
+        self._draw_options(cx, cy + 20)
 
-        for i, label in enumerate(self.options):
-            color = arcade.color.YELLOW if i == self.selected else arcade.color.WHITE
-            arcade.draw_text(
-                label,
-                cx,
-                cy - 10 - i * 45,
-                color,
-                26,
-                anchor_x="center",
-                anchor_y="center",
-            )
-
-    def on_key_press(self, key: int, modifiers: int) -> None:
-        if key in (keys.UP, keys.W):
-            self.selected = (self.selected - 1) % len(self.options)
-        elif key in (keys.DOWN, keys.S):
-            self.selected = (self.selected + 1) % len(self.options)
-        elif key in (keys.RETURN, keys.SPACE):
-            if self.selected == 0:
-                self.window.show_view(GameView())
-            elif self.selected == 1:
-                self.window.show_view(MenuView())
-            else:
-                arcade.exit()
+    def _activate(self, index: int) -> None:
+        if index == 0:
+            self.window.show_view(GameView())
+        elif index == 1:
+            self.window.show_view(MenuView())
+        else:
+            arcade.exit()
 
 
 # ======================================================================
@@ -281,6 +288,8 @@ class GameView(arcade.View):
 
         # Mouse state (for continuous attacking)
         self.mouse_held = False
+        # Clickable UI regions of the last drawn frame
+        self.clicks = ClickMap()
 
         # Mouse world position (for aiming)
         self.mouse_world_x = 0.0
@@ -342,8 +351,7 @@ class GameView(arcade.View):
             return
 
         if key == keys.TAB:
-            self.upgrade_open = not self.upgrade_open
-            self.sword_submenu_open = False
+            self._toggle_inventory()
             return
 
         if self.upgrade_open:
@@ -372,12 +380,13 @@ class GameView(arcade.View):
             self.player.move_right = False
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
+        # UI buttons first: a click on a button never swings the sword
+        if button == arcade.MOUSE_BUTTON_LEFT:
+            action = self.clicks.hit(x, y)
+            if action is not None:
+                self._on_click(action)
+                return
         if self.perk_choices:
-            if button == arcade.MOUSE_BUTTON_LEFT:
-                for i, (left, right, bottom, top) in enumerate(self._perk_card_rects()):
-                    if left <= x <= right and bottom <= y <= top:
-                        self._pick_perk(i)
-                        break
             return
         if button == arcade.MOUSE_BUTTON_RIGHT:
             if self.pending_swap is not None:
@@ -402,6 +411,7 @@ class GameView(arcade.View):
             self.mouse_held = False
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
+        self.clicks.mouse_x, self.clicks.mouse_y = x, y
         if self.camera is not None:
             # Convert screen coords to world coords
             # camera.position is the center of the view
@@ -434,15 +444,10 @@ class GameView(arcade.View):
             self.upgrade_selected = (self.upgrade_selected + 1) % total
         elif key in (keys.RETURN, keys.SPACE):
             slot = EQUIPMENT_SLOTS[self.upgrade_selected]
-            item = self.equipment.get(slot)
             if slot == SLOT_SWORD:
-                self.sword_submenu_open = True
-                self.sword_submenu_selected = 0
-            elif item is not None:
-                cost = item.upgrade_cost()
-                if self.player.xp >= cost:
-                    self.player.xp -= cost
-                    item.level_up()
+                self._open_sword_menu()
+            else:
+                self._upgrade_item(slot)
 
     def _handle_sword_submenu_input(self, key: int) -> None:
         entries = self._sword_submenu_entries()
@@ -460,38 +465,111 @@ class GameView(arcade.View):
         elif key in (keys.ESCAPE, keys.BACKSPACE):
             self.sword_submenu_open = False
         elif key in (keys.RETURN, keys.SPACE):
-            kind, entry_id = entries[self.sword_submenu_selected]
-            if kind == "stat":
-                cost = self.sword_upgrades.stat_upgrade_cost(entry_id)
-                if self.player.xp >= cost:
-                    self.player.xp -= cost
-                    self.sword_upgrades.upgrade_stat(entry_id)
-                    save_sword(self.sword_upgrades)
-            elif kind == "skill":
-                if not self.sword_upgrades.has_skill(entry_id):
-                    skill_def = SWORD_SKILL_DEFS[entry_id]
-                    if self.player.xp >= skill_def.cost:
-                        self.player.xp -= skill_def.cost
-                        self.sword_upgrades.purchase_skill(entry_id)
-                        save_sword(self.sword_upgrades)
+            self._buy_sword_entry(self.sword_submenu_selected)
 
     def _handle_swap_input(self, key: int) -> None:
         """Handle input for the item swap prompt."""
+        choice = {keys.Y: "equip", keys.N: "leave", keys.ESCAPE: "leave",
+                  keys.X: "salvage", keys.C: "other_slot"}.get(key)
+        if choice:
+            self._swap_choice(choice)
+
+    # ------------------------------------------------------------------
+    # UI actions (shared by keyboard shortcuts and mouse buttons)
+    # ------------------------------------------------------------------
+
+    def _on_click(self, action: tuple) -> None:
+        """Run the action of a clicked button (see buttons.ClickMap)."""
+        kind, *args = action
+        if kind == "toggle_inventory":
+            self._toggle_inventory()
+        elif kind == "use_hotbar":
+            self._use_hotbar(*args)
+        elif kind == "inv_row":
+            # Clicking an item upgrades it; the sword row opens the sword menu
+            self.upgrade_selected = args[0]
+            slot = EQUIPMENT_SLOTS[args[0]]
+            if slot == SLOT_SWORD:
+                self._open_sword_menu()
+            else:
+                self._upgrade_item(slot)
+        elif kind == "inv_upgrade":
+            self._upgrade_item(*args)
+        elif kind == "inv_close":
+            self.upgrade_open = False
+            self.sword_submenu_open = False
+        elif kind == "open_sword":
+            self._open_sword_menu()
+        elif kind == "sword_buy":
+            self.sword_submenu_selected = args[0]
+            self._buy_sword_entry(*args)
+        elif kind == "sword_back":
+            self.sword_submenu_open = False
+        elif kind == "swap" and self.pending_swap is not None:
+            self._swap_choice(*args)
+        elif kind == "perk" and self.perk_choices:
+            self._pick_perk(*args)
+        elif kind == "merchant_select":
+            self.merchant_selected = args[0]
+        elif kind == "merchant_buy":
+            self._merchant_buy(*args)
+        elif kind == "merchant_close":
+            self.merchant_open = False
+
+    def _toggle_inventory(self) -> None:
+        self.upgrade_open = not self.upgrade_open
+        self.sword_submenu_open = False
+
+    def _open_sword_menu(self) -> None:
+        self.sword_submenu_open = True
+        self.sword_submenu_selected = 0
+
+    def _upgrade_item(self, slot: str) -> None:
+        item = self.equipment.get(slot)
+        if item is None:
+            return
+        cost = item.upgrade_cost()
+        if self.player.xp >= cost:
+            self.player.xp -= cost
+            item.level_up()
+
+    def _buy_sword_entry(self, index: int) -> None:
+        """Upgrade a sword stat or buy a skill (entry of the sword menu)."""
+        entries = self._sword_submenu_entries()
+        if not 0 <= index < len(entries):
+            return
+        kind, entry_id = entries[index]
+        su = self.sword_upgrades
+        if kind == "stat":
+            cost = su.stat_upgrade_cost(entry_id)
+            if self.player.xp >= cost:
+                self.player.xp -= cost
+                su.upgrade_stat(entry_id)
+                save_sword(su)
+        elif kind == "skill" and not su.has_skill(entry_id):
+            cost = SWORD_SKILL_DEFS[entry_id].cost
+            if self.player.xp >= cost:
+                self.player.xp -= cost
+                su.purchase_skill(entry_id)
+                save_sword(su)
+
+    def _swap_choice(self, choice: str) -> None:
+        """equip / leave / salvage the pending item, or compare another slot."""
         drop = self.pending_swap
-        if key == keys.Y:
+        if choice == "equip":
             self.equipment.equip(drop.item, self.swap_slot)
             drop.picked_up = True
             self.pending_swap = None
-        elif key in (keys.N, keys.ESCAPE):
+        elif choice == "leave":
             drop.declined = True
             self.pending_swap = None
-        elif key == keys.X:
+        elif choice == "salvage":
             xp = self._salvage_value(drop.item)
             self._gain_xp(xp)
             drop.picked_up = True
             self.pending_swap = None
             self._show_notification(f"Salvaged {drop.item.display_name}: +{xp} XP")
-        elif key == keys.C:
+        elif choice == "other_slot":
             # Cycle which slot to compare/replace (e.g. Ring 1 / Ring 2)
             slots = self.equipment.slots_for(drop.item)
             self.swap_slot = slots[(slots.index(self.swap_slot) + 1) % len(slots)]
@@ -1151,23 +1229,28 @@ class GameView(arcade.View):
         elif key in (keys.DOWN, keys.S):
             self.merchant_selected = (self.merchant_selected + 1) % len(items)
         elif key in (keys.RETURN, keys.SPACE):
-            if self.merchant_selected < len(items):
-                item, price = items[self.merchant_selected]
-                if self.player.xp >= price:
-                    self.player.xp -= price
-                    # Drop item at merchant position
-                    self.item_drops.append(
-                        _ItemDrop(self.merchant.x, self.merchant.y, item)
-                    )
-                    items.pop(self.merchant_selected)
-                    if self.merchant_selected >= len(items):
-                        self.merchant_selected = max(0, len(items) - 1)
-                    if not items:
-                        self.merchant_open = False
-                        self.merchant = None
-                        self.merchant_cooldown = 60.0
+            self._merchant_buy(self.merchant_selected)
         elif key in (keys.ESCAPE, keys.N):
             self.merchant_open = False
+
+    def _merchant_buy(self, index: int) -> None:
+        """Buy merchant item *index*; it drops at the merchant's feet."""
+        if self.merchant is None:
+            return
+        items = self.merchant.items
+        if not 0 <= index < len(items):
+            return
+        item, price = items[index]
+        if self.player.xp < price:
+            return
+        self.player.xp -= price
+        self.item_drops.append(_ItemDrop(self.merchant.x, self.merchant.y, item))
+        items.pop(index)
+        self.merchant_selected = min(index, max(0, len(items) - 1))
+        if not items:
+            self.merchant_open = False
+            self.merchant = None
+            self.merchant_cooldown = 60.0
 
     def _spawn_portal(self) -> None:
         """Spawn a portal event near the player."""
@@ -1247,6 +1330,7 @@ class GameView(arcade.View):
 
     def on_draw(self) -> None:
         self.clear()
+        self.clicks.clear()
 
         # World camera
         if self.camera is not None:
@@ -1610,14 +1694,8 @@ class GameView(arcade.View):
         self._draw_hotbar()
         self._draw_buffs()
 
-        # TAB hint
-        arcade.draw_text(
-            "[TAB] Upgrades",
-            SCREEN_WIDTH - 160,
-            pad,
-            (120, 120, 120),
-            13,
-        )
+        draw_button(self.clicks, SCREEN_WIDTH - 190, SCREEN_WIDTH - pad, pad, pad + 36,
+                    "Inventory  [TAB]", ("toggle_inventory",))
 
     def _draw_hud_panels(self, pad: float) -> None:
         """Translucent backings behind the left stats and right equipment list."""
@@ -1658,6 +1736,9 @@ class GameView(arcade.View):
             x = left + i * (size + gap)
             arcade.draw_lrbt_rectangle_filled(x, x + size, bottom, bottom + size, (20, 20, 30, 200))
             arcade.draw_lrbt_rectangle_outline(x, x + size, bottom, bottom + size, (110, 110, 130), 2)
+            if slot is not None:
+                draw_hover_frame(self.clicks, x, x + size, bottom, bottom + size,
+                                 ("use_hotbar", i))
             arcade.draw_text(str(i + 1), x + 4, bottom + size - 14, (150, 150, 150), 10)
             if slot is None:
                 continue
@@ -1683,6 +1764,7 @@ class GameView(arcade.View):
     def _draw_level_up(self) -> None:
         """Pick-one-of-three perk cards."""
         arcade.draw_lrbt_rectangle_filled(0, SCREEN_WIDTH, 0, SCREEN_HEIGHT, (10, 10, 20, 170))
+        self.clicks.add_modal()
         cx = SCREEN_WIDTH / 2
         rects = self._perk_card_rects()
         top = rects[0][3]
@@ -1699,11 +1781,16 @@ class GameView(arcade.View):
             pdef = PERK_DEFS[perk_id]
             selected = i == self.perk_selected
             owned = self.player.perks.get(perk_id, 0)
-            arcade.draw_lrbt_rectangle_filled(left, right, bottom, top_, (25, 25, 40, 240))
+            hover = self.clicks.hovered(left, right, bottom, top_)
+            arcade.draw_lrbt_rectangle_filled(
+                left, right, bottom, top_, (40, 40, 62, 245) if hover else (25, 25, 40, 240)
+            )
             arcade.draw_lrbt_rectangle_outline(
                 left, right, bottom, top_,
-                arcade.color.YELLOW if selected else pdef.color, 4 if selected else 2,
+                arcade.color.YELLOW if selected or hover else pdef.color,
+                4 if selected or hover else 2,
             )
+            self.clicks.add(left, right, bottom, top_, ("perk", i))
             mid = (left + right) / 2
             arcade.draw_text(f"[{i + 1}]", left + 12, top_ - 28, (150, 150, 150), 13)
             arcade.draw_text(pdef.name, mid, top_ - 70, pdef.color, 20,
@@ -1719,18 +1806,19 @@ class GameView(arcade.View):
                 )
 
         arcade.draw_text(
-            "[1-3] or click to pick     [A/D] + [ENTER] to choose",
+            "Click a card, press [1-3], or use [A/D] + [ENTER]",
             cx, rects[0][2] - 40, (130, 130, 130), 14, anchor_x="center",
         )
 
     def _draw_upgrade_menu(self) -> None:
         """Inventory screen, or the sword upgrade sub-menu."""
         if not self.sword_submenu_open:
-            draw_inventory(self.player, self.upgrade_selected)
+            draw_inventory(self.player, self.upgrade_selected, self.clicks)
             return
         arcade.draw_lrbt_rectangle_filled(
             100, SCREEN_WIDTH - 100, 80, SCREEN_HEIGHT - 80, (20, 20, 30, 230),
         )
+        self.clicks.add_modal()
         self._draw_sword_submenu(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 120)
 
     def _draw_sword_submenu(self, cx: float, top: float) -> None:
@@ -1754,87 +1842,49 @@ class GameView(arcade.View):
 
         entries = self._sword_submenu_entries()
         su = self.sword_upgrades
+        btn_left, btn_right = SCREEN_WIDTH - 420, SCREEN_WIDTH - 160
 
         for i, (kind, entry_id) in enumerate(entries):
             y = top - 90 - i * 55
             selected = i == self.sword_submenu_selected
             color = arcade.color.YELLOW if selected else arcade.color.WHITE
+            # Clicking the row buys it, same as its button
+            draw_hover_frame(self.clicks, 180, btn_left - 20, y - 26, y + 26,
+                             ("sword_buy", i))
 
             if kind == "stat":
                 defn = SWORD_STAT_DEFS[entry_id]
                 level = su.stat_levels.get(entry_id, 1)
-                value = su.stat_value(entry_id)
                 cost = su.stat_upgrade_cost(entry_id)
-                can_afford = self.player.xp >= cost
-
+                arcade.draw_text(f"{defn.display_name} (Lv {level})", 200, y, color, 20)
                 arcade.draw_text(
-                    f"{defn.display_name} (Lv {level})",
-                    200,
-                    y,
-                    color,
-                    20,
+                    f"Current: {su.stat_value(entry_id):.0f}  (+{defn.growth:.0f}/lv)",
+                    200, y - 20, (160, 160, 160), 13,
                 )
-                arcade.draw_text(
-                    f"Current: {value:.0f}  (+{defn.growth:.0f}/lv)",
-                    200,
-                    y - 20,
-                    (160, 160, 160),
-                    13,
-                )
-                cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
-                cost_text = f"{cost} XP"
-                if selected:
-                    cost_text += "  [ENTER]"
-                arcade.draw_text(cost_text, SCREEN_WIDTH - 300, y, cost_color, 16)
-
+                affordable = self.player.xp >= cost
+                draw_button(self.clicks, btn_left, btn_right, y - 18, y + 18,
+                            f"Upgrade: {cost} XP", ("sword_buy", i), enabled=affordable,
+                            accent=(80, 220, 80))
             elif kind == "skill":
                 skill_def = SWORD_SKILL_DEFS[entry_id]
                 owned = su.has_skill(entry_id)
-
-                label = skill_def.name
-                if owned:
-                    label += " (owned)"
+                label = skill_def.name + (" (owned)" if owned else "")
                 arcade.draw_text(label, 200, y, color, 20)
-                arcade.draw_text(
-                    skill_def.description,
-                    200,
-                    y - 20,
-                    (160, 160, 160),
-                    13,
-                )
+                arcade.draw_text(skill_def.description, 200, y - 20, (160, 160, 160), 13)
+                affordable = self.player.xp >= skill_def.cost
+                draw_button(self.clicks, btn_left, btn_right, y - 18, y + 18,
+                            "Purchased" if owned else f"Buy: {skill_def.cost} XP",
+                            ("sword_buy", i), enabled=affordable and not owned,
+                            accent=(80, 220, 80))
 
-                if owned:
-                    arcade.draw_text(
-                        "Purchased",
-                        SCREEN_WIDTH - 300,
-                        y,
-                        (100, 100, 100),
-                        16,
-                    )
-                else:
-                    can_afford = self.player.xp >= skill_def.cost
-                    cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
-                    cost_text = f"{skill_def.cost} XP"
-                    if selected:
-                        cost_text += "  [ENTER]"
-                    arcade.draw_text(
-                        cost_text, SCREEN_WIDTH - 300, y, cost_color, 16
-                    )
-
-        arcade.draw_text(
-            "[ESC] Back    [TAB] Close",
-            cx,
-            100,
-            (120, 120, 120),
-            14,
-            anchor_x="center",
-        )
+        draw_button(self.clicks, cx - 250, cx - 10, 100, 140, "Back  [ESC]", ("sword_back",))
+        draw_button(self.clicks, cx + 10, cx + 250, 100, 140, "Close  [TAB]", ("inv_close",))
 
     def _draw_swap_prompt(self) -> None:
         drop = self.pending_swap
         cmp = compare_item(self.player, drop.item, self.swap_slot)
         can_switch = len(self.equipment.slots_for(drop.item)) > 1
-        draw_swap_prompt(cmp, can_switch, self._salvage_value(drop.item))
+        draw_swap_prompt(cmp, can_switch, self._salvage_value(drop.item), self.clicks)
 
     def _draw_merchant_ui(self) -> None:
         """Draw the merchant purchase overlay."""
@@ -1845,10 +1895,11 @@ class GameView(arcade.View):
         arcade.draw_lrbt_rectangle_filled(
             150,
             SCREEN_WIDTH - 150,
-            SCREEN_HEIGHT / 2 - 140,
+            SCREEN_HEIGHT / 2 - 160,
             SCREEN_HEIGHT / 2 + 140,
             (20, 30, 20, 230),
         )
+        self.clicks.add_modal()
 
         cx = SCREEN_WIDTH / 2
         cy = SCREEN_HEIGHT / 2
@@ -1897,21 +1948,16 @@ class GameView(arcade.View):
                 info += "  " + " ".join(extras)
             arcade.draw_text(info, 200, y - 20, (160, 160, 160), 12)
 
-            # Price
-            cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
-            cost_text = f"{price} XP"
-            if selected:
-                cost_text += "  [ENTER]"
-            arcade.draw_text(cost_text, SCREEN_WIDTH - 300, y, cost_color, 16)
+            # Row select + buy button
+            draw_hover_frame(self.clicks, 180, SCREEN_WIDTH - 450, y - 28, y + 26,
+                             ("merchant_select", i))
+            label = f"Buy: {price} XP" if can_afford else f"{price} XP (too few)"
+            draw_button(self.clicks, SCREEN_WIDTH - 420, SCREEN_WIDTH - 180, y - 16, y + 20,
+                        label + ("  [ENTER]" if selected and can_afford else ""),
+                        ("merchant_buy", i), enabled=can_afford, accent=(80, 220, 80))
 
-        arcade.draw_text(
-            "[ESC] Close",
-            cx,
-            cy - 120,
-            (120, 120, 120),
-            14,
-            anchor_x="center",
-        )
+        draw_button(self.clicks, cx - 110, cx + 110, cy - 150, cy - 112,
+                    "Close  [ESC]", ("merchant_close",))
 
 
 # ======================================================================
