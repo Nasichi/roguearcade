@@ -4,17 +4,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Running the Game
 
-use the conda environemnt called roguearcade to run the game, NOT venv
+Use the conda environment called `roguearcade` to run the game, NOT venv (there is no `.venv`). Dependencies are `arcade` 3.x and `Pillow` (sprite generation only). There is no requirements file.
+
+```bash
+conda run -n roguearcade python run.py
+```
+
+Run from the repo root: `SPRITE_DIR` and `SAVE_FILE` in `constants.py` are paths relative to the current directory.
 
 There is no build step, test suite, or linter configured.
 
 ## Regenerating Sprites
 
 ```bash
-.venv/bin/python generate_sprites.py
+conda run -n roguearcade python generate_sprites.py
 ```
 
-Outputs PNG files to `assets/sprites/`.
+Outputs PNG files to `assets/sprites/`. Each sprite is drawn in code by a `make_<name>()` function. To add a sprite, write a new function and call it from the `__main__` block.
 
 ## Architecture
 
@@ -24,13 +30,24 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 
 `run.py` → creates `arcade.Window` → shows `MenuView` → on start shows `GameView` → on death shows `DeathView`.
 
-`GameView` owns the update/draw loop. All game state lives on this class: player, enemies, items, world events, UI overlays. The update loop runs in this order: movement → hazards → regen → landmarks → world events → spawn → enemy AI → combat → projectiles → death cleanup → item pickup → death check → camera.
+`GameView` owns the update/draw loop. All game state lives on this class: player, enemies, items, world events, UI overlays. `on_update` returns early (the game pauses) while the upgrade menu, swap prompt, or merchant UI is open. Otherwise it runs in this order: player update (movement + on_tick effects such as regen) → hazards → landmarks → world events → spawn → enemy AI → combat → projectiles → death cleanup → item pickup → death check → camera.
 
 ### Module responsibilities
 
-- **`views.py`** — All three views (Menu, Game, Death) plus overlay UIs (upgrade menu, swap prompt, merchant). Contains game loop, input handling, item drop/pickup logic, world event orchestration. This is the largest file.
+- **`views.py`** — All three views (Menu, Game, Death) plus the merchant, level-up and HUD drawing. Contains game loop, input handling, item drop/pickup logic, world event orchestration. This is the largest file; put new UI in its own module (like `inventory_ui.py`) rather than growing it.
+- **`inventory_ui.py`** — Pure drawing for the TAB inventory (slot list / item details / character sheet), the item swap prompt, and the upgrade arrows above items on the ground. Input for these stays in `GameView`.
+- **`comparison.py`** — `compare_item()` / `best_comparison()`: what equipping an item would do to the player's derived stats (`Player.stat_snapshot()`), including set tiers and curses, plus benefits and drawbacks gained or lost and an upgrade/downgrade/mixed verdict. The swap prompt, pickup notification, inventory upgrade preview and ground arrows all use it.
+- **`sprites.py`** — Shared cached sprite loader (`get_sprite`, `item_sprite`) for UI and drops.
 - **`player.py`** — Player entity: position, stats (derived from equipment), movement, attack initiation, damage, drawing with equipment overlay.
-- **`enemies.py`** — Enemy templates (data-driven registry), Enemy class, Projectile class, spawner, difficulty scaling. Add new enemies by adding to `ENEMY_TEMPLATES`.
+- **`enemies.py`** — Enemy templates (data-driven registry), Enemy class, Projectile class, spawner, difficulty scaling. Add new enemies by adding to `ENEMY_TEMPLATES`. Templates also set spawn weight, biome exclusivity, splitting, a frontal shield, and a ground trail. `Enemy.update()` returns whatever the enemy produced that frame (projectiles, explosions, ground patches), and `GameView._add_enemy_output()` adds them to the world.
+- **`behaviors.py`** — `BEHAVIORS` registry (chase, kite, flee, charge, orbit, bomber, phase). A template picks one by name, with optional `behavior_params`. Behaviors move through `enemy.move()` and shoot through `enemy.try_shoot()`, so statuses apply automatically. Per-enemy state lives in `enemy.ai_state`.
+- **`status.py`** — `STATUS_DEFS` for enemy statuses (burn, poison, slow, freeze, stun, vulnerable). What `potency` means depends on each status's flags. Applied with `Enemy.apply_status()`.
+- **`affixes.py`** — `AFFIX_DEFS` for elite enemies (Vampiric, Hasted, Frost Aura, Splitting, Reflective). `spawn_enemies` calls `roll_affixes(difficulty)` for natural spawns only. Elite tuning lives in `constants.py` (`ELITE_*`).
+- **`areas.py`** — `Explosion` (damages the player and all enemies once, when added) and `GroundPatch` (a lingering area that ticks damage like a hazard), plus `TrailDef` for enemies that leave patches behind.
+- **`effects.py`** — `EFFECT_DEFS` registry and the `Effect` (id + params) instances. Effects either modify stats (`stat_mode` "add"/"mult") or run hooks (`before_hit`, `on_hit`, `on_damaged`, `on_kill`, `on_tick`, `on_use`).
+- **`buffs.py`** — `BUFF_DEFS`: timed player buffs that grant effects for a while (Momentum, Haste, Invulnerable). Applied with `Player.add_buff()`.
+- **`perks.py`** — `PERK_DEFS` for in-run perks (lists of effects with `max_stacks`), `roll_perk_choices()`, and the level curve `xp_to_next_level()`. Perks live on `Player.perks` and are lost on death.
+- **`consumables.py`** — `CONSUMABLE_DEFS` for potions and bombs. Their effects run through the `on_use` hook when used from the 3-slot hotbar (`Player.hotbar`, keys 1–3).
 - **`items.py`** — Item templates, rarity/enchantment/curse/set systems, Equipment container, SwordUpgrades (persistent). Add new items by adding to `ITEM_TEMPLATES`.
 - **`combat.py`** — `SwordAttack` arc-based melee hit detection and rendering.
 - **`biomes.py`** — Concentric ring biomes, environmental hazards (cell-based procedural), landmarks (shrine/vault/den).
@@ -42,11 +59,25 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 **Data-driven registries**: Enemies, items, rarities, enchantments, curses, sets, landmarks, biomes, and sword stats are all defined as dataclass entries in dict registries. Extending the game means adding entries, not writing new classes.
 
 
-**Stat composition**: Player stats are computed from base values + equipment `total_stat()` + set bonuses + curse penalties + speed multipliers. The `Equipment` class aggregates across all slots.
+**Effects**: Enchantments, set tiers, curses, sword skills, unique items, buffs and consumables each carry `effects: List[Effect]`, never hardcoded fields. `Player.active_effects()` gathers them from equipment (unique item effects, enchantments, curses, set tiers), sword skills and active buffs. `Player` fires the hooks from `modify_hit_damage` (before_hit, which may change `event.damage`), `on_hit`, `take_damage` (on_damaged), `on_kill`, `update` (on_tick) and `use_hotbar` (on_use). To add a new bonus, write a hook in `effects.py` and reference it from a registry entry. Don't add `if enchantment == ...` checks. Per-player state for a hook goes in `player.effect_state`.
 
-**Difficulty scaling**: `difficulty_at(x, y)` returns `distance / 1000`. This scales enemy HP/damage/XP at spawn time and item rarity rolls.
+**World output**: enemies return new world objects from `update()`. Player effects hand theirs to `Player.emit()` (explosions, ground patches, beams, raised allies). `GameView._add_world_object()` routes both. `Explosion` and `GroundPatch` have `hurts_player`/`hurts_enemies` flags. Allies (`Enemy.make_ally`) live in `GameView.allies`: they chase the nearest hostile and expire after their lifetime.
 
-**Persistence**: Only `SwordUpgrades` survive death (saved to `save.json`). All equipment is lost on death. XP resets each run.
+**Loot**: build normal loot pools with `droppable_template_ids()`, which excludes swords and unique items. Uniques (`ItemTemplate.unique`) only drop through `GameView._drop_unique()` when a den or portal is cleared. A curse with `lift_after_kills` counts kills through `Equipment.register_kill()`; when it lifts, the item keeps its boosted stats. Declining a swap with X salvages the item for XP.
+
+**Slots**: an equipment slot can accept another slot's item type through `SLOT_ACCEPTS` (`ring2` holds rings). Use `Equipment.slots_for(item)` / `free_slot_for(item)` rather than `equipment.get(item.slot)`, since `item.slot` is the item type, not necessarily the slot it's equipped in.
+
+**Stat composition**: `Player.stat(name, base)` = (base + `Equipment.total_stat(name)` + additive effects) × multiplicative effects. `total_stat` sums item stats from non-sword slots only. The sword's base damage, range and arc come from `SwordUpgrades.stat_value()`.
+
+**Enemy spawning**: `choose_template` weights each template by `spawn_weight` (base + per_difficulty × difficulty), multiplied by the biome's `enemy_weights`. A `biome_exclusive` enemy (a biome's signature enemy) spawns only in biomes that list it. A template with spawn weight (0, 0), like the treasure goblin, never spawns naturally.
+
+**Kill vs. removal**: `enemy.killed` (dead with health ≤ 0) is the only case that grants XP, drops and split children. An enemy removed with health left (an escaped goblin or an exploded Bomb Beetle) gives no reward, but still counts toward den and portal waves.
+
+**Difficulty scaling**: `difficulty_at(x, y)` returns `distance / DIFFICULTY_SCALE_DISTANCE` (1000). This scales enemy HP/damage/XP at spawn time and item rarity rolls.
+
+**XP and levels**: always grant XP through `GameView._gain_xp()`. It adds spendable `player.xp` and also advances the in-run level (`Player.add_level_xp`), so spending XP never loses levels. Level XP is divided by the distance XP multiplier, so level-up pacing is the same at any distance. Tune it with `LEVEL_BASE_XP` / `LEVEL_XP_GROWTH`. Each level-up queues a pick-1-of-3 perk overlay (`perk_choices`), which pauses the game and opens once no other overlay is up.
+
+**Persistence**: Only `SwordUpgrades` survive death (saved to `save.json`). All equipment is lost on death. XP resets each run. `save.json` is gitignored (`*.json`). Delete it to reset progress. `load_sword()` migrates the old single-level save format.
 
 ### World events system
 
@@ -55,6 +86,18 @@ World events (blood moon, treasure goblin, merchant, portal) are managed by time
 ### Sprite system
 
 Sprites live in `assets/sprites/`. Textures are lazy-loaded and cached at the module level (`_texture_cache` dicts). Everything falls back to colored circles if sprites are missing.
+
+File names follow these conventions:
+- Enemies: `<sprite_name>.png`, set per `EnemyTemplate`.
+- Player: `player.png`.
+- Items (drops and the equipment overlay): `item_<item slot type>.png`, shared by every item of that type, uniques included.
+- Consumables: `ConsumableDef.sprite_name`.
+- Sword swing: `sword_blade.png`, drawn tip-up. `SwordAttack.draw` rotates it to the swing's leading edge and scales it uniformly so its length equals the reach (keep it pixelated; arcade rotates textures clockwise).
+- Landmarks: `landmark_<type>.png`. These are generated, but the game doesn't load them yet. Landmarks are drawn with shapes in `_draw_landmarks`.
+
+## Planning docs
+
+`IDEAS.md` is the feature backlog. `ideas.md` holds the original design brief: the sword persists, everything else is lost on death, and the controls are WASD plus mouse to attack.
 
 ## Design principles
 

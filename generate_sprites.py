@@ -159,22 +159,280 @@ def make_archer():
     save(img, "archer")
 
 
+# ── Big Slime (32×32) ────────────────────────────────────────────────
+def make_big_slime():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    body = (60, 170, 60)
+    dark = (35, 115, 35)
+    light = (130, 230, 130)
+
+    # Wide body blob
+    d.ellipse([1, 6, 31, 31], fill=body)
+    d.ellipse([2, 22, 30, 31], fill=dark)
+    # Shine
+    d.ellipse([6, 9, 11, 13], fill=light)
+    # Small slimes visible inside
+    d.ellipse([8, 18, 14, 23], fill=dark)
+    d.ellipse([18, 19, 24, 24], fill=dark)
+    # Angry eyes
+    d.ellipse([9, 11, 15, 17], fill=(255, 255, 255))
+    d.ellipse([18, 11, 24, 17], fill=(255, 255, 255))
+    d.ellipse([11, 13, 14, 16], fill=(20, 20, 20))
+    d.ellipse([19, 13, 22, 16], fill=(20, 20, 20))
+    d.line([(8, 10), (15, 12)], fill=(20, 60, 20), width=2)
+    d.line([(24, 10), (18, 12)], fill=(20, 60, 20), width=2)
+
+    save(img, "big_slime")
+
+
+# ── Boar (32×32) ─────────────────────────────────────────────────────
+def make_boar():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fur = (140, 90, 60)
+    dark = (95, 60, 40)
+    snout = (200, 140, 120)
+
+    # Legs
+    for lx in (7, 12, 19, 24):
+        d.rectangle([lx, 24, lx + 2, 30], fill=dark)
+    # Body
+    d.ellipse([3, 10, 29, 27], fill=fur)
+    # Bristly back
+    for bx in range(6, 26, 3):
+        d.polygon([(bx, 12), (bx + 1, 7), (bx + 3, 12)], fill=dark)
+    # Head (facing right)
+    d.ellipse([19, 12, 31, 24], fill=fur)
+    # Snout
+    d.ellipse([26, 16, 32, 22], fill=snout)
+    d.point([28, 18], fill=(60, 30, 30))
+    d.point([30, 18], fill=(60, 30, 30))
+    # Tusks
+    d.polygon([(25, 21), (27, 26), (27, 21)], fill=(245, 240, 220))
+    # Eye
+    d.ellipse([22, 14, 25, 17], fill=(255, 60, 40))
+    # Ear
+    d.polygon([(20, 13), (21, 8), (24, 13)], fill=dark)
+
+    save(img, "boar")
+
+
+# ── Bomb Beetle (32×32) ──────────────────────────────────────────────
+def make_bomb_beetle():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    shell = (220, 90, 40)
+    dark = (130, 45, 20)
+    leg = (60, 30, 20)
+
+    # Legs
+    for ly in (13, 18, 23):
+        d.line([(4, ly - 2), (9, ly)], fill=leg, width=2)
+        d.line([(27, ly - 2), (22, ly)], fill=leg, width=2)
+    # Shell
+    d.ellipse([7, 9, 25, 30], fill=shell)
+    d.line([(16, 11), (16, 29)], fill=dark, width=1)
+    # Warning spots
+    d.ellipse([10, 15, 13, 18], fill=(255, 220, 60))
+    d.ellipse([19, 15, 22, 18], fill=(255, 220, 60))
+    d.ellipse([12, 22, 15, 25], fill=(255, 220, 60))
+    d.ellipse([17, 22, 20, 25], fill=(255, 220, 60))
+    # Head
+    d.ellipse([11, 3, 21, 12], fill=dark)
+    # Fuse antennae with sparks
+    d.line([(13, 4), (10, 0)], fill=leg, width=1)
+    d.line([(19, 4), (22, 0)], fill=leg, width=1)
+    d.point([10, 0], fill=(255, 240, 120))
+    d.point([22, 0], fill=(255, 240, 120))
+    # Eyes
+    d.point([14, 7], fill=(255, 255, 255))
+    d.point([18, 7], fill=(255, 255, 255))
+
+    save(img, "bomb_beetle")
+
+
+# ── Skeleton Guard (32×32) ───────────────────────────────────────────
+def make_skeleton_guard():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    bone = (200, 200, 190)
+    armor = (120, 125, 150)
+    shield = (150, 160, 200)
+
+    # Legs
+    d.rectangle([11, 24, 13, 31], fill=bone)
+    d.rectangle([18, 24, 20, 31], fill=bone)
+    # Armored torso
+    d.rectangle([10, 13, 21, 24], fill=armor)
+    d.rectangle([15, 13, 16, 24], fill=(90, 95, 120))
+    # Skull with helmet
+    d.ellipse([10, 2, 21, 13], fill=bone)
+    d.chord([9, 0, 22, 10], 180, 360, fill=armor)
+    d.rectangle([12, 6, 14, 8], fill=(40, 40, 40))
+    d.rectangle([17, 6, 19, 8], fill=(40, 40, 40))
+    # Big shield (right side, facing direction)
+    d.rounded_rectangle([20, 9, 30, 27], radius=3, fill=shield, outline=(90, 95, 130))
+    d.line([(25, 11), (25, 25)], fill=(220, 220, 240), width=1)
+    d.line([(22, 17), (28, 17)], fill=(220, 220, 240), width=1)
+    # Arm
+    d.rectangle([6, 14, 9, 22], fill=bone)
+
+    save(img, "skeleton_guard")
+
+
+# ── Wraith (32×32) ───────────────────────────────────────────────────
+def make_wraith():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    robe = (150, 170, 220, 220)
+    dark = (90, 100, 150, 220)
+
+    # Tattered robe
+    d.polygon([(8, 10), (24, 10), (28, 30), (23, 26), (19, 31), (15, 26),
+               (11, 31), (7, 26), (4, 30)], fill=robe)
+    # Hood
+    d.ellipse([8, 1, 24, 18], fill=robe)
+    d.ellipse([11, 5, 21, 16], fill=(20, 20, 40, 255))
+    # Glowing eyes
+    d.ellipse([12, 9, 15, 12], fill=(160, 255, 255))
+    d.ellipse([17, 9, 20, 12], fill=(160, 255, 255))
+    # Reaching arms
+    d.polygon([(8, 14), (1, 20), (3, 21), (9, 18)], fill=dark)
+    d.polygon([(24, 14), (31, 20), (29, 21), (23, 18)], fill=dark)
+
+    save(img, "wraith")
+
+
+# ── Magma Elemental (32×32) ──────────────────────────────────────────
+def make_magma_elemental():
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    rock = (70, 40, 35)
+    lava = (255, 110, 20)
+    glow = (255, 210, 80)
+
+    # Legs
+    d.rectangle([9, 23, 13, 31], fill=rock)
+    d.rectangle([18, 23, 22, 31], fill=rock)
+    # Rocky body
+    d.polygon([(6, 12), (11, 6), (21, 6), (26, 12), (25, 24), (7, 24)], fill=rock)
+    # Arms
+    d.ellipse([1, 11, 8, 20], fill=rock)
+    d.ellipse([24, 11, 31, 20], fill=rock)
+    # Lava cracks
+    d.line([(10, 10), (14, 16), (12, 22)], fill=lava, width=2)
+    d.line([(21, 9), (18, 15), (21, 21)], fill=lava, width=2)
+    d.line([(3, 14), (6, 17)], fill=lava, width=1)
+    d.line([(29, 14), (26, 17)], fill=lava, width=1)
+    # Molten core
+    d.ellipse([13, 13, 19, 19], fill=glow)
+    # Head
+    d.ellipse([11, 0, 21, 9], fill=rock)
+    d.rectangle([13, 4, 14, 5], fill=glow)
+    d.rectangle([18, 4, 19, 5], fill=glow)
+
+    save(img, "magma_elemental")
+
+
+# Shared sword palette (swing sprite + inventory icon)
+SWORD_PALETTE = {
+    "O": (28, 28, 40),      # outline
+    "L": (238, 244, 252),   # steel highlight
+    "M": (192, 202, 218),   # steel
+    "F": (150, 164, 190),   # fuller (groove)
+    "D": (124, 134, 158),   # steel shadow
+    "G": (244, 204, 84),    # gold
+    "h": (255, 238, 160),   # gold highlight
+    "g": (170, 118, 40),    # gold shadow
+    "W": (126, 82, 46),     # leather
+    "w": (86, 54, 30),      # leather shadow
+    "R": (214, 44, 70),     # gem
+    "r": (255, 160, 170),   # gem highlight
+}
+
+
+def _from_rows(rows, palette):
+    """Build an image from equal-length strings; '.' is transparent."""
+    img = Image.new("RGBA", (len(rows[0]), len(rows)), (0, 0, 0, 0))
+    for y, row in enumerate(rows):
+        assert len(row) == len(rows[0]), row
+        for x, ch in enumerate(row):
+            if ch != ".":
+                img.putpixel((x, y), (*palette[ch], 255))
+    return img
+
+
+def _outline(img, color):
+    """Add a 1px outline around all opaque pixels (4-neighbourhood)."""
+    out = img.copy()
+    w, h = img.size
+    for y in range(h):
+        for x in range(w):
+            if img.getpixel((x, y))[3]:
+                continue
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < w and 0 <= ny < h and img.getpixel((nx, ny))[3]:
+                    out.putpixel((x, y), (*color, 255))
+                    break
+    return out
+
+
+# ── Sword swing sprite (15×58, tip up; drawn rotated and scaled to reach) ──
+def make_sword_blade():
+    rows = [
+        # Tip
+        ".......O.......",
+        "......OLO......",
+        ".....OLMDO.....",
+        ".....OLMDO.....",
+        # Blade (fuller starts a little below the tip)
+        *["....OLMMMDO...."] * 4,
+        *["....OLMFMDO...."] * 30,
+        *["....OLMMMDO...."] * 3,
+        # Crossguard with gem
+        ".OOOOOOOOOOOOO.",
+        "OhGGGGGhGGGGGgO",
+        "OGgggggRgggggGO",
+        ".OOOOOOOOOOOOO.",
+        # Wrapped grip
+        *[".....OWwWO.....", ".....OwWwO....."] * 4,
+        # Pommel
+        ".....OOOOO.....",
+        "....OGhGGgO....",
+        "....OGRrRgO....",
+        "....OgGGggO....",
+        ".....OOOOO.....",
+    ]
+    save(_from_rows(rows, SWORD_PALETTE), "sword_blade")
+
+
 # ── Item sprites (24×24) ─────────────────────────────────────────────
 
 def make_item_sword():
+    """Inventory icon: the swing sword, diagonal (tip top-right)."""
     img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    # Blade (diagonal)
-    d.line([(6, 18), (18, 4)], fill=(200, 200, 220), width=3)
-    # Hilt
-    d.rectangle([5, 17, 9, 19], fill=(140, 100, 40))
-    # Guard
-    d.rectangle([3, 16, 11, 17], fill=(160, 140, 60))
-    # Pommel
-    d.ellipse([5, 19, 9, 23], fill=(160, 140, 60))
-    # Blade shine
-    d.line([(8, 16), (17, 5)], fill=(240, 240, 255), width=1)
-    save(img, "item_sword")
+    P = SWORD_PALETTE
+
+    def px(x, y, key):
+        img.putpixel((x, y), (*P[key], 255))
+
+    # Blade: three "/" diagonals (x + y = 22, 23, 24) = highlight, steel, shadow
+    for x in range(9, 22):
+        for diag, key in ((22, "L"), (23, "M"), (24, "D")):
+            y = diag - x
+            if 0 <= y < 24 and not (diag == 22 and x == 21) and not (diag == 24 and x == 9):
+                px(x, y, key)
+    px(22, 1, "L")  # tip
+    # Crossguard: "\" line through the blade base, gem in the middle
+    for x, y, k in ((5, 12, "g"), (6, 13, "G"), (7, 14, "h"), (8, 15, "R"),
+                    (9, 16, "G"), (10, 17, "G"), (11, 18, "g")):
+        px(x, y, k)
+    # Grip (continues the blade line) and pommel
+    for x, y, k in ((7, 16, "W"), (6, 17, "w"), (5, 18, "W"),
+                    (3, 19, "h"), (4, 19, "G"), (3, 20, "G"), (4, 20, "g")):
+        px(x, y, k)
+    save(_outline(img, P["O"]), "item_sword")
 
 
 def make_item_helmet():
@@ -416,6 +674,51 @@ def make_landmark_den():
     save(img, "landmark_den")
 
 
+# ── Consumable sprites (24×24) ───────────────────────────────────────
+
+def _make_potion(name, liquid, shine):
+    img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    glass = (200, 220, 230)
+    # Cork and neck
+    d.rectangle([10, 1, 13, 4], fill=(150, 100, 60))
+    d.rectangle([9, 4, 14, 8], fill=glass)
+    # Round flask
+    d.ellipse([3, 7, 20, 23], fill=glass)
+    d.ellipse([5, 10, 18, 22], fill=liquid)
+    d.chord([5, 10, 18, 22], 180, 250, fill=shine)
+    d.point([7, 12], fill=(255, 255, 255))
+    save(img, name)
+
+
+def make_potion_health():
+    _make_potion("potion_health", (220, 40, 55), (255, 120, 130))
+
+
+def make_potion_haste():
+    _make_potion("potion_haste", (60, 180, 255), (170, 225, 255))
+
+
+def make_potion_aegis():
+    _make_potion("potion_aegis", (240, 200, 60), (255, 240, 160))
+
+
+def make_bomb():
+    img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    # Body
+    d.ellipse([2, 6, 20, 23], fill=(55, 55, 65))
+    d.ellipse([5, 9, 10, 13], fill=(120, 120, 135))
+    # Cap and fuse
+    d.rectangle([12, 4, 16, 8], fill=(90, 90, 100))
+    d.line([(15, 4), (18, 1)], fill=(160, 120, 70), width=1)
+    # Spark
+    d.point([19, 0], fill=(255, 240, 120))
+    d.point([20, 1], fill=(255, 170, 60))
+    d.point([18, 0], fill=(255, 200, 80))
+    save(img, "bomb")
+
+
 if __name__ == "__main__":
     print("Generating sprites...")
     make_player()
@@ -423,6 +726,13 @@ if __name__ == "__main__":
     make_skeleton()
     make_bat()
     make_archer()
+    make_big_slime()
+    make_boar()
+    make_bomb_beetle()
+    make_skeleton_guard()
+    make_wraith()
+    make_magma_elemental()
+    make_sword_blade()
     make_item_sword()
     make_item_helmet()
     make_item_armor()
@@ -436,4 +746,8 @@ if __name__ == "__main__":
     make_landmark_shrine()
     make_landmark_vault()
     make_landmark_den()
+    make_potion_health()
+    make_potion_haste()
+    make_potion_aegis()
+    make_bomb()
     print("Done!")

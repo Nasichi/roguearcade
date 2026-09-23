@@ -5,13 +5,20 @@ specific *slots* (sword, helmet, armor, legs …).  Each item has a **level**
 which can be increased by spending XP.  The stat bonuses scale with level.
 
 Items have a **rarity** that multiplies their base stats, may belong to an
-equipment **set** that grants bonuses when 3+ pieces are equipped, can carry
-a random **enchantment** (fire / thorns / health regen), and may be **cursed**
-(boosted stats with a drawback, cleansable at shrines).
+equipment **set** whose bonuses unlock in tiers (2 and 3 pieces), can carry
+a random **enchantment**, and may be **cursed** (boosted stats with a
+drawback, cleansable at shrines; some curses lift after enough kills).
+**Unique** items are hand-authored legendaries with named effects that only
+drop from dens and portals.
 
 The sword has a separate upgrade system (:class:`SwordUpgrades`) where each
 stat (damage, range, arc) is levelled independently and skill effects
 (e.g. lifesteal) can be purchased.
+
+Every bonus or drawback (enchantments, set bonuses, curses, sword skills) is
+expressed as a list of :class:`~roguearcade.effects.Effect` entries, so new
+behaviour is added by registering effects rather than editing the player or
+game loop.
 
 The system is intentionally data-driven so new item types, slots, or sword
 skills can be added by extending the registries.
@@ -22,7 +29,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
@@ -33,13 +40,16 @@ from roguearcade.constants import (
     SLOT_HELMET,
     SLOT_LEGS,
     SLOT_NECKLACE,
+    SLOT_ACCEPTS,
     SLOT_RING,
     SLOT_SHOULDERPADS,
     SLOT_SWORD,
     SWORD_BASE_ARC,
     SWORD_BASE_DAMAGE,
     SWORD_BASE_RANGE,
+    UNIQUE_COLOR,
 )
+from roguearcade.effects import Effect
 
 
 # ---------------------------------------------------------------------------
@@ -97,31 +107,70 @@ class EnchantmentDef:
     name: str
     description: str
     color: Tuple[int, int, int]
-    enchant_type: str  # "fire", "thorns", "health_regen"
-    params: Dict[str, float] = field(default_factory=dict)
+    effects: List[Effect] = field(default_factory=list)
 
 
 ENCHANTMENT_DEFS: Dict[str, EnchantmentDef] = {
     "fire": EnchantmentDef(
         "Fire",
-        "+25% bonus damage on sword hits",
+        "Sword hits burn for 30% of hit damage over 3s",
         (255, 100, 30),
-        "fire",
-        {"bonus_damage_pct": 0.25},
+        [Effect("apply_status", {"status": "burn", "duration": 3.0, "potency_pct": 0.10})],
     ),
     "thorns": EnchantmentDef(
         "Thorns",
         "Reflect 20% of damage taken",
         (180, 220, 80),
-        "thorns",
-        {"reflect_pct": 0.20},
+        [Effect("thorns", {"reflect_pct": 0.20})],
     ),
     "health_regen": EnchantmentDef(
         "Health Regen",
         "Regenerate 2 HP/sec",
         (80, 220, 180),
-        "health_regen",
-        {"hp_per_sec": 2.0},
+        [Effect("regen", {"hp_per_sec": 2.0})],
+    ),
+    "frost": EnchantmentDef(
+        "Frost",
+        "Sword hits slow enemies by 40% for 2s",
+        (140, 210, 255),
+        [Effect("apply_status", {"status": "slow", "duration": 2.0, "potency": 0.4})],
+    ),
+    "venom": EnchantmentDef(
+        "Venom",
+        "Sword hits poison for 5% of hit damage/s for 4s (stacks)",
+        (110, 210, 60),
+        [Effect("apply_status", {"status": "poison", "duration": 4.0, "potency_pct": 0.05})],
+    ),
+    "vampiric": EnchantmentDef(
+        "Vampiric",
+        "Heal 5% of damage dealt",
+        (200, 40, 70),
+        [Effect("lifesteal", {"percent": 0.05})],
+    ),
+    "executioner": EnchantmentDef(
+        "Executioner",
+        "+50% damage to enemies below 30% HP",
+        (255, 150, 110),
+        [Effect("execute", {"threshold": 0.3, "bonus_pct": 0.5})],
+    ),
+    "static": EnchantmentDef(
+        "Static",
+        "25% chance: a spark jumps to 2 nearby enemies for 50% damage",
+        (170, 220, 255),
+        [Effect("static_spark", {"chance": 0.25, "chains": 2, "radius": 220,
+                                 "damage_pct": 0.5})],
+    ),
+    "magnet": EnchantmentDef(
+        "Magnet",
+        "+120 pickup radius",
+        (200, 200, 220),
+        [Effect("stat_add", {"pickup_radius": 120})],
+    ),
+    "momentum": EnchantmentDef(
+        "Momentum",
+        "Kills grant +25% speed for 3s",
+        (255, 200, 90),
+        [Effect("buff_on_kill", {"buff": "momentum", "duration": 3.0})],
     ),
 }
 
@@ -145,25 +194,36 @@ class CursePenaltyDef:
     """Definition for a curse drawback."""
     name: str
     description: str
-    # Stat penalties: key -> additive modifier (negative values)
-    stat_penalties: Dict[str, float] = field(default_factory=dict)
-    # Multiplicative penalties applied to player derived stats
-    speed_mult: float = 1.0
-    damage_taken_mult: float = 1.0
+    effects: List[Effect] = field(default_factory=list)
+    # Curses with lift_after_kills > 0 break after that many kills: the item
+    # keeps its boosted stats and gains lift_enchantment (or a rarity tier if
+    # it is already enchanted).  0 = permanent until cleansed at a shrine.
+    lift_after_kills: int = 0
+    lift_enchantment: Optional[str] = None
 
 
 CURSE_PENALTIES: List[CursePenaltyDef] = [
     CursePenaltyDef(
         "Sluggish", "Speed -20%",
-        speed_mult=0.80,
+        [Effect("stat_mult", {"speed": 0.80})],
     ),
     CursePenaltyDef(
-        "Fragile", "Max HP -15%",
-        stat_penalties={"max_health": -15},
+        "Fragile", "Max HP -15",
+        [Effect("stat_add", {"max_health": -15})],
     ),
     CursePenaltyDef(
         "Vulnerable", "Damage taken +20%",
-        damage_taken_mult=1.20,
+        [Effect("stat_mult", {"damage_taken": 1.20})],
+    ),
+    CursePenaltyDef(
+        "Blood Oath", "Damage taken +30%",
+        [Effect("stat_mult", {"damage_taken": 1.30})],
+        lift_after_kills=50, lift_enchantment="vampiric",
+    ),
+    CursePenaltyDef(
+        "Hunger", "Max HP -25",
+        [Effect("stat_add", {"max_health": -25})],
+        lift_after_kills=40, lift_enchantment="health_regen",
     ),
 ]
 
@@ -184,42 +244,45 @@ def roll_curse() -> Optional[CursePenaltyDef]:
 
 
 @dataclass
+class SetTier:
+    """A set bonus that unlocks at *pieces* equipped pieces (tiers stack)."""
+    pieces: int
+    description: str
+    effects: List[Effect] = field(default_factory=list)
+
+
+@dataclass
 class SetDef:
     """Definition for an equipment set."""
     name: str
-    pieces_required: int  # how many pieces for the bonus
     color: Tuple[int, int, int]
-    bonus_description: str
-    # Stat bonuses granted when set is active
-    stat_bonuses: Dict[str, float] = field(default_factory=dict)
-    # Special effect flags
-    speed_bonus: float = 0.0
-    damage_bonus: float = 0.0
-    regen_per_sec: float = 0.0
+    tiers: List[SetTier] = field(default_factory=list)
+
+    @property
+    def max_pieces(self) -> int:
+        return max(t.pieces for t in self.tiers)
+
+    def active_tiers(self, count: int) -> List[SetTier]:
+        return [t for t in self.tiers if count >= t.pieces]
 
 
 ITEM_SETS: Dict[str, SetDef] = {
-    "bone": SetDef(
-        "Bone Set", 3, (200, 200, 190),
-        "+5 Damage, +10 Armor",
-        stat_bonuses={"armor": 10},
-        damage_bonus=5,
-    ),
-    "slime": SetDef(
-        "Slime Set", 3, (80, 200, 80),
-        "Regenerate 3 HP/sec",
-        regen_per_sec=3.0,
-    ),
-    "shadow": SetDef(
-        "Shadow Set", 3, (160, 80, 180),
-        "+50 Speed",
-        speed_bonus=50,
-    ),
-    "hunter": SetDef(
-        "Hunter Set", 3, (200, 160, 100),
-        "+3 Damage, +30 Range",
-        damage_bonus=3,
-    ),
+    "bone": SetDef("Bone Set", (200, 200, 190), [
+        SetTier(2, "+5 Armor", [Effect("stat_add", {"armor": 5})]),
+        SetTier(3, "+5 Damage, +5 Armor", [Effect("stat_add", {"damage": 5, "armor": 5})]),
+    ]),
+    "slime": SetDef("Slime Set", (80, 200, 80), [
+        SetTier(2, "Regenerate 1 HP/sec", [Effect("regen", {"hp_per_sec": 1.0})]),
+        SetTier(3, "Regenerate 2 more HP/sec", [Effect("regen", {"hp_per_sec": 2.0})]),
+    ]),
+    "shadow": SetDef("Shadow Set", (160, 80, 180), [
+        SetTier(2, "+20 Speed", [Effect("stat_add", {"speed": 20})]),
+        SetTier(3, "+30 Speed", [Effect("stat_add", {"speed": 30})]),
+    ]),
+    "hunter": SetDef("Hunter Set", (200, 160, 100), [
+        SetTier(2, "+15 Range", [Effect("stat_add", {"range": 15})]),
+        SetTier(3, "+3 Damage, +15 Range", [Effect("stat_add", {"damage": 3, "range": 15})]),
+    ]),
 }
 
 
@@ -242,6 +305,10 @@ class ItemTemplate:
     upgrade_cost_exponent: float = 1.4
     # Optional set membership
     set_id: Optional[str] = None
+    # Unique items: never in normal loot pools, always active effects
+    unique: bool = False
+    description: str = ""
+    effects: List[Effect] = field(default_factory=list)
 
 
 # Built-in item templates (basic / no set)
@@ -392,7 +459,69 @@ ITEM_TEMPLATES: Dict[str, ItemTemplate] = {
         stat_growth={"damage": 2, "max_health": 1},
         set_id="hunter",
     ),
+
+    # ── Unique items (dens / portals only) ──
+    "unique_lich_crown": ItemTemplate(
+        slot=SLOT_HELMET, name="Crown of the Lich",
+        base_stats={"armor": 4, "max_health": 20},
+        stat_growth={"armor": 1.5, "max_health": 6},
+        unique=True,
+        description="20% of kills rise as allies for 10s",
+        effects=[Effect("raise_dead", {"chance": 0.2, "lifetime": 10.0})],
+    ),
+    "unique_ember_boots": ItemTemplate(
+        slot=SLOT_FEET, name="Boots of Embers",
+        base_stats={"speed": 25, "armor": 2},
+        stat_growth={"speed": 5, "armor": 1},
+        unique=True,
+        description="Leave a burning trail that scorches enemies",
+        effects=[Effect("ember_trail", {"interval": 0.15, "radius": 30,
+                                        "dps_pct": 0.5, "lifetime": 2.0})],
+    ),
+    "unique_bloodthirst_band": ItemTemplate(
+        slot=SLOT_RING, name="Bloodthirst Band",
+        base_stats={"damage": 4, "max_health": 10},
+        stat_growth={"damage": 2, "max_health": 3},
+        unique=True,
+        description="Heal 8% of damage dealt; +50% damage below 30% HP",
+        effects=[Effect("lifesteal", {"percent": 0.08}),
+                 Effect("execute", {"threshold": 0.3, "bonus_pct": 0.5})],
+    ),
+    "unique_stormcaller": ItemTemplate(
+        slot=SLOT_NECKLACE, name="Stormcaller Amulet",
+        base_stats={"max_health": 15, "armor": 2},
+        stat_growth={"max_health": 5, "armor": 1},
+        unique=True,
+        description="40% chance: sparks jump to 3 enemies for 60% damage",
+        effects=[Effect("static_spark", {"chance": 0.4, "chains": 3, "radius": 250,
+                                         "damage_pct": 0.6})],
+    ),
+    "unique_glacial_aegis": ItemTemplate(
+        slot=SLOT_ARMOR, name="Glacial Aegis",
+        base_stats={"armor": 8, "max_health": 20},
+        stat_growth={"armor": 2.5, "max_health": 8},
+        unique=True,
+        description="35% chance to freeze melee attackers for 1.5s",
+        effects=[Effect("retaliate_status", {"status": "freeze", "duration": 1.5,
+                                             "chance": 0.35})],
+    ),
 }
+
+
+def droppable_template_ids(exclude: Iterable[str] = ()) -> List[str]:
+    """Template ids for normal loot: no swords, no uniques, none in *exclude*."""
+    excluded = set(exclude)
+    return [
+        tid for tid, t in ITEM_TEMPLATES.items()
+        if t.slot != SLOT_SWORD and not t.unique and tid not in excluded
+    ]
+
+
+def roll_unique(exclude: Iterable[str] = ()) -> Optional[str]:
+    """Pick a random unique template id not in *exclude* (None if none left)."""
+    excluded = set(exclude)
+    candidates = [tid for tid, t in ITEM_TEMPLATES.items() if t.unique and tid not in excluded]
+    return random.choice(candidates) if candidates else None
 
 # Mapping: enemy template id -> list of item template ids that enemy drops
 ENEMY_DROP_TABLE: Dict[str, List[str]] = {
@@ -400,6 +529,9 @@ ENEMY_DROP_TABLE: Dict[str, List[str]] = {
     "slime": ["slime_belt", "slime_ring", "slime_necklace"],
     "bat": ["shadow_cloak", "shadow_legs", "shadow_feet"],
     "archer": ["hunter_helmet", "hunter_legs", "hunter_ring"],
+    "big_slime": ["slime_belt", "slime_ring", "slime_necklace"],
+    "skeleton_guard": ["bone_helmet", "bone_armor", "bone_shoulderpads"],
+    "wraith": ["shadow_cloak", "shadow_legs", "shadow_feet"],
 }
 
 
@@ -416,6 +548,8 @@ class Item:
     enchantment: Optional[str] = None  # key into ENCHANTMENT_DEFS
     cursed: bool = False
     curse_penalty: Optional[CursePenaltyDef] = None
+    curse_kills: int = 0  # progress toward lifting a liftable curse
+    curse_lifted: bool = False  # lifted curses keep the boosted stats
 
     @property
     def template(self) -> ItemTemplate:
@@ -438,8 +572,46 @@ class Item:
         return RARITY_DEFS[self.rarity]
 
     @property
+    def is_unique(self) -> bool:
+        return self.template.unique
+
+    @property
     def rarity_color(self) -> Tuple[int, int, int]:
-        return self.rarity_def.color
+        return UNIQUE_COLOR if self.is_unique else self.rarity_def.color
+
+    @property
+    def rarity_label(self) -> str:
+        return "Unique" if self.is_unique else self.rarity_def.name
+
+    @property
+    def curse_text(self) -> str:
+        """Curse description, with lifting progress for liftable curses."""
+        cp = self.curse_penalty
+        if not self.cursed or cp is None:
+            return ""
+        if cp.lift_after_kills > 0:
+            left = cp.lift_after_kills - self.curse_kills
+            return f"{cp.description} (lifts in {left} kills)"
+        return cp.description
+
+    def benefit_lines(self) -> List[str]:
+        """Human-readable lines for the item's unique power and enchantment."""
+        lines: List[str] = []
+        if self.template.description:
+            lines.append(f"[Unique: {self.template.description}]")
+        if self.enchantment:
+            edef = ENCHANTMENT_DEFS[self.enchantment]
+            lines.append(f"[{edef.name}: {edef.description}]")
+        return lines
+
+    def drawback_lines(self) -> List[str]:
+        """Human-readable lines for the item's curse."""
+        if self.cursed and self.curse_penalty:
+            return [f"[Curse: {self.curse_text}]"]
+        return []
+
+    def effect_lines(self) -> List[str]:
+        return self.benefit_lines() + self.drawback_lines()
 
     @property
     def display_name(self) -> str:
@@ -447,6 +619,8 @@ class Item:
         parts: List[str] = []
         if self.cursed:
             parts.append("Cursed")
+        elif self.curse_lifted:
+            parts.append("Redeemed")
         if self.enchantment:
             parts.append(ENCHANTMENT_DEFS[self.enchantment].name)
         parts.append(self.template.name)
@@ -459,8 +633,8 @@ class Item:
         value = base + growth * (self.level - 1)
         # Rarity multiplier
         value *= self.rarity_def.stat_multiplier
-        # Curse boost
-        if self.cursed:
+        # Curse boost (kept when a curse lifts)
+        if self.cursed or self.curse_lifted:
             value *= CURSE_STAT_MULTIPLIER
         return value
 
@@ -476,6 +650,23 @@ class Item:
         """Remove curse from this item (keeps boosted stats removed)."""
         self.cursed = False
         self.curse_penalty = None
+
+    def register_kill(self) -> bool:
+        """Count a kill toward lifting the curse.  Returns True if it lifted."""
+        cp = self.curse_penalty
+        if not self.cursed or cp is None or cp.lift_after_kills <= 0:
+            return False
+        self.curse_kills += 1
+        if self.curse_kills < cp.lift_after_kills:
+            return False
+        self.cursed = False
+        self.curse_penalty = None
+        self.curse_lifted = True
+        if self.enchantment is None:
+            self.enchantment = cp.lift_enchantment
+        elif self.rarity in RARITY_ORDER[:-1]:
+            self.rarity = RARITY_ORDER[RARITY_ORDER.index(self.rarity) + 1]
+        return True
 
     # Serialisation helpers (for persistence)
     def to_dict(self) -> dict:
@@ -497,10 +688,28 @@ class Equipment:
     def __init__(self) -> None:
         self.slots: Dict[str, Optional[Item]] = {s: None for s in EQUIPMENT_SLOTS}
 
-    def equip(self, item: Item) -> Optional[Item]:
-        """Equip *item*, returning the previously equipped item (or None)."""
-        old = self.slots.get(item.slot)
-        self.slots[item.slot] = item
+    @staticmethod
+    def slots_for(item: Item) -> List[str]:
+        """Equipment slots that can hold *item* (e.g. both ring slots)."""
+        return [s for s in EQUIPMENT_SLOTS if SLOT_ACCEPTS.get(s, s) == item.slot]
+
+    def free_slot_for(self, item: Item) -> Optional[str]:
+        """First empty slot that can hold *item*, or None if all are taken."""
+        for slot in self.slots_for(item):
+            if self.slots.get(slot) is None:
+                return slot
+        return None
+
+    def equip(self, item: Item, slot: Optional[str] = None) -> Optional[Item]:
+        """Equip *item* into *slot* (default: first free compatible slot,
+        else the first compatible one).  Returns the replaced item (or None).
+        """
+        if slot is None:
+            slot = self.free_slot_for(item) or self.slots_for(item)[0]
+        if slot not in self.slots_for(item):
+            raise ValueError(f"{item.template_id} cannot go in slot {slot}")
+        old = self.slots.get(slot)
+        self.slots[slot] = item
         return old
 
     def unequip(self, slot: str) -> Optional[Item]:
@@ -512,16 +721,31 @@ class Equipment:
         return self.slots.get(slot)
 
     def total_stat(self, stat_name: str) -> float:
-        """Sum a stat across all equipped items (including set bonuses)."""
-        total = sum(it.stat(stat_name) for it in self.slots.values() if it is not None)
-        # Add set bonuses
-        for set_id, set_def in self.active_set_bonuses().items():
-            total += set_def.stat_bonuses.get(stat_name, 0)
-        # Add curse penalties (stat-based)
+        """Sum an item stat across all equipped non-sword items.
+
+        The sword's stats come from :class:`SwordUpgrades`; set bonuses and
+        curses are effects (see :meth:`active_effects`).
+        """
+        return sum(item.stat(stat_name) for slot, item in self.equipped_items()
+                   if slot != SLOT_SWORD)
+
+    def active_effects(self) -> List[Effect]:
+        """All effects from unique items, enchantments, curses, and set tiers."""
+        effects: List[Effect] = []
         for _, item in self.equipped_items():
+            effects.extend(item.template.effects)
+            if item.enchantment:
+                effects.extend(ENCHANTMENT_DEFS[item.enchantment].effects)
             if item.cursed and item.curse_penalty:
-                total += item.curse_penalty.stat_penalties.get(stat_name, 0)
-        return total
+                effects.extend(item.curse_penalty.effects)
+        for tiers in self.active_set_tiers().values():
+            for tier in tiers:
+                effects.extend(tier.effects)
+        return effects
+
+    def register_kill(self) -> List[Item]:
+        """Count a kill for liftable curses.  Returns items whose curse lifted."""
+        return [item for _, item in self.equipped_items() if item.register_kill()]
 
     def clear_non_sword(self) -> None:
         """Remove everything except the sword (called on death)."""
@@ -544,62 +768,15 @@ class Equipment:
                 counts[sid] = counts.get(sid, 0) + 1
         return counts
 
-    def active_set_bonuses(self) -> Dict[str, SetDef]:
-        """Return dict of set_id -> SetDef for all active set bonuses."""
-        result: Dict[str, SetDef] = {}
+    def active_set_tiers(self) -> Dict[str, List[SetTier]]:
+        """Return dict of set_id -> unlocked tiers (sets with none are omitted)."""
+        result: Dict[str, List[SetTier]] = {}
         for sid, count in self.set_piece_counts().items():
-            if sid in ITEM_SETS and count >= ITEM_SETS[sid].pieces_required:
-                result[sid] = ITEM_SETS[sid]
+            if sid in ITEM_SETS:
+                tiers = ITEM_SETS[sid].active_tiers(count)
+                if tiers:
+                    result[sid] = tiers
         return result
-
-    def total_speed_bonus(self) -> float:
-        """Extra speed from set bonuses."""
-        return sum(s.speed_bonus for s in self.active_set_bonuses().values())
-
-    def total_damage_bonus(self) -> float:
-        """Extra damage from set bonuses."""
-        return sum(s.damage_bonus for s in self.active_set_bonuses().values())
-
-    def total_regen_per_sec(self) -> float:
-        """HP regen per second from set bonuses + enchantments."""
-        regen = sum(s.regen_per_sec for s in self.active_set_bonuses().values())
-        # Enchantment-based regen
-        for _, item in self.equipped_items():
-            if item.enchantment == "health_regen":
-                regen += ENCHANTMENT_DEFS["health_regen"].params["hp_per_sec"]
-        return regen
-
-    def total_thorns_pct(self) -> float:
-        """Total thorns reflect percentage from enchantments."""
-        pct = 0.0
-        for _, item in self.equipped_items():
-            if item.enchantment == "thorns":
-                pct += ENCHANTMENT_DEFS["thorns"].params["reflect_pct"]
-        return pct
-
-    def total_fire_bonus_pct(self) -> float:
-        """Total fire bonus damage percentage from enchantments."""
-        pct = 0.0
-        for _, item in self.equipped_items():
-            if item.enchantment == "fire":
-                pct += ENCHANTMENT_DEFS["fire"].params["bonus_damage_pct"]
-        return pct
-
-    def curse_speed_mult(self) -> float:
-        """Combined speed multiplier from all curse penalties."""
-        mult = 1.0
-        for _, item in self.equipped_items():
-            if item.cursed and item.curse_penalty:
-                mult *= item.curse_penalty.speed_mult
-        return mult
-
-    def curse_damage_taken_mult(self) -> float:
-        """Combined damage-taken multiplier from all curse penalties."""
-        mult = 1.0
-        for _, item in self.equipped_items():
-            if item.cursed and item.curse_penalty:
-                mult *= item.curse_penalty.damage_taken_mult
-        return mult
 
     def has_cursed_items(self) -> bool:
         """Return True if any equipped item is cursed."""
@@ -645,7 +822,7 @@ class SwordSkillDef:
     name: str
     description: str
     cost: int
-    params: Dict[str, float] = field(default_factory=dict)
+    effects: List[Effect] = field(default_factory=list)
 
 
 # Add new sword skills here to extend the system
@@ -654,7 +831,7 @@ SWORD_SKILL_DEFS: Dict[str, SwordSkillDef] = {
         "Lifesteal",
         "Heal 10% of damage dealt",
         40,
-        {"percent": 0.10},
+        [Effect("lifesteal", {"percent": 0.10})],
     ),
 }
 
@@ -684,6 +861,11 @@ class SwordUpgrades:
 
     def purchase_skill(self, skill_id: str) -> None:
         self.purchased_skills.add(skill_id)
+
+    def active_effects(self) -> List[Effect]:
+        """Effects from all purchased skills."""
+        return [eff for sid in self.purchased_skills if sid in SWORD_SKILL_DEFS
+                for eff in SWORD_SKILL_DEFS[sid].effects]
 
     def to_dict(self) -> dict:
         return {

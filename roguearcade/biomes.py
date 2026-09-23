@@ -35,7 +35,8 @@ class BiomeDef:
     bg_color: Tuple[int, int, int]
     grid_color: Tuple[int, int, int]
     ground_tint: Tuple[int, int, int, int]  # RGBA overlay drawn on ground tiles
-    # Enemy weight multipliers (applied on top of difficulty weights)
+    # Enemy weight multipliers (applied on top of difficulty weights).
+    # Biome-exclusive enemies only spawn where they are listed here.
     enemy_weights: Dict[str, float] = field(default_factory=dict)
     # Hazard
     hazard: Optional[HazardDef] = None
@@ -47,14 +48,16 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
         bg_color=(30, 30, 40),
         grid_color=(50, 50, 60),
         ground_tint=(0, 0, 0, 0),
-        enemy_weights={"slime": 1.5, "bat": 1.2, "skeleton": 0.8, "archer": 0.6},
+        enemy_weights={"slime": 1.5, "bat": 1.2, "skeleton": 0.8, "archer": 0.6,
+                       "big_slime": 1.0},
     ),
     "forest": BiomeDef(
         name="Forest",
         bg_color=(20, 35, 20),
         grid_color=(40, 60, 40),
         ground_tint=(20, 50, 20, 40),
-        enemy_weights={"slime": 1.3, "bat": 1.0, "skeleton": 1.0, "archer": 0.8},
+        enemy_weights={"slime": 1.3, "bat": 1.0, "skeleton": 1.0, "archer": 0.8,
+                       "boar": 1.0, "big_slime": 0.5},
         hazard=HazardDef(
             name="Spike Trap",
             color=(120, 100, 60, 100),
@@ -67,7 +70,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
         bg_color=(25, 25, 35),
         grid_color=(45, 45, 65),
         ground_tint=(30, 30, 60, 45),
-        enemy_weights={"slime": 0.6, "bat": 1.8, "skeleton": 1.2, "archer": 1.0},
+        enemy_weights={"slime": 0.6, "bat": 1.8, "skeleton": 1.2, "archer": 1.0,
+                       "bomb_beetle": 1.2, "boar": 0.4, "skeleton_guard": 0.5},
         hazard=HazardDef(
             name="Falling Rocks",
             color=(90, 80, 70, 100),
@@ -80,7 +84,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
         bg_color=(30, 20, 35),
         grid_color=(55, 40, 65),
         ground_tint=(40, 20, 50, 50),
-        enemy_weights={"slime": 0.4, "bat": 0.8, "skeleton": 1.8, "archer": 1.5},
+        enemy_weights={"slime": 0.4, "bat": 0.8, "skeleton": 1.8, "archer": 1.5,
+                       "wraith": 1.2, "skeleton_guard": 1.0},
         hazard=HazardDef(
             name="Poison Swamp",
             color=(60, 100, 40, 100),
@@ -93,7 +98,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
         bg_color=(40, 20, 15),
         grid_color=(70, 40, 35),
         ground_tint=(60, 20, 10, 55),
-        enemy_weights={"slime": 0.3, "bat": 0.6, "skeleton": 1.5, "archer": 2.0},
+        enemy_weights={"slime": 0.3, "bat": 0.6, "skeleton": 1.5, "archer": 2.0,
+                       "magma_elemental": 1.5, "bomb_beetle": 0.8},
         hazard=HazardDef(
             name="Lava Pool",
             color=(180, 60, 20, 120),

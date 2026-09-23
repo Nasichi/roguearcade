@@ -1,8 +1,17 @@
 """Enemy system.
 
 Enemies are data-driven via :class:`EnemyTemplate`.  New enemy types can be
-added to ``ENEMY_TEMPLATES``.  Difficulty scaling is applied at spawn time
-based on distance from world origin.
+added to ``ENEMY_TEMPLATES``.  Movement comes from a behavior in
+``behaviors.BEHAVIORS``; statuses (burn, slow …) from ``status.STATUS_DEFS``;
+elite affixes from ``affixes.AFFIX_DEFS``.  Difficulty scaling is applied at
+spawn time based on distance from world origin.
+
+``Enemy.update`` returns the objects the enemy produced this frame
+(projectiles, explosions, ground patches); ``GameView`` adds them to the world.
+
+An enemy can also be turned into a temporary **ally** (``make_ally``): it
+always chases, targets hostile enemies instead of the player, and expires
+after its lifetime.
 """
 
 from __future__ import annotations
@@ -10,20 +19,28 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import arcade
 
+from roguearcade.affixes import AFFIX_DEFS, AffixDef, roll_affixes
+from roguearcade.areas import Explosion, GroundPatch, TrailDef
+from roguearcade.behaviors import BEHAVIORS
+from roguearcade.status import ActiveStatus
 from roguearcade.constants import (
     SPRITE_DIR,
     DIFFICULTY_DMG_SCALE,
     DIFFICULTY_HP_SCALE,
     DIFFICULTY_SCALE_DISTANCE,
     DIFFICULTY_XP_SCALE,
+    ELITE_DAMAGE_MULT,
+    ELITE_HEALTH_MULT,
+    ELITE_SIZE_MULT,
+    ELITE_SPLIT_SCALE,
+    ELITE_XP_MULT,
     ENEMY_DESPAWN_DISTANCE,
     ENEMY_SPAWN_RADIUS_MAX,
     ENEMY_SPAWN_RADIUS_MIN,
-    ITEM_DROP_CHANCE,
     MAX_ENEMIES,
 )
 
@@ -45,12 +62,24 @@ class EnemyTemplate:
     base_xp: int = 10
     attack_range: float = 30  # how close before melee hit
     attack_cooldown: float = 1.0
-    # For ranged enemies
-    is_ranged: bool = False
+    # Key into behaviors.BEHAVIORS, plus optional tuning for that behavior
+    behavior: str = "chase"
+    behavior_params: Dict[str, float] = field(default_factory=dict)
+    # For shooting behaviors (kite, orbit)
     projectile_speed: float = 250
     shoot_range: float = 300
-    # For fleeing enemies (treasure goblin)
-    flees: bool = False
+    # Natural spawn weight = max(0, base + per_difficulty * difficulty); (0, 0) = never
+    spawn_weight: Tuple[float, float] = (0.0, 0.0)
+    # Biome-exclusive enemies only spawn in biomes that list them in enemy_weights
+    biome_exclusive: bool = False
+    # Split into other enemies on death: template id and (min, max) count
+    splits_into: Optional[str] = None
+    split_count: Tuple[int, int] = (2, 3)
+    # Frontal shield: blocks sword hits within this arc (degrees, 0 = none)
+    shield_arc: float = 0.0
+    turn_rate: float = 0.0  # degrees/sec the enemy can turn (0 = instant)
+    # Leaves damaging ground patches while moving
+    trail: Optional[TrailDef] = None
 
 
 ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
@@ -63,6 +92,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         base_damage=6,
         speed=90,
         base_xp=8,
+        spawn_weight=(10, -1),
     ),
     "skeleton": EnemyTemplate(
         name="Skeleton",
@@ -73,6 +103,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         base_damage=10,
         speed=110,
         base_xp=14,
+        spawn_weight=(-1, 2),
     ),
     "bat": EnemyTemplate(
         name="Bat",
@@ -83,6 +114,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         base_damage=5,
         speed=180,
         base_xp=6,
+        spawn_weight=(8, -0.3),
     ),
     "archer": EnemyTemplate(
         name="Skeleton Archer",
@@ -93,10 +125,11 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         base_damage=8,
         speed=80,
         base_xp=16,
-        is_ranged=True,
+        behavior="kite",
         projectile_speed=280,
         shoot_range=350,
         attack_cooldown=1.8,
+        spawn_weight=(-2, 1.5),
     ),
     "treasure_goblin": EnemyTemplate(
         name="Treasure Goblin",
@@ -107,7 +140,94 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         base_damage=0,
         speed=240,
         base_xp=50,
-        flees=True,
+        behavior="flee",
+    ),
+    # --- Biome signature enemies ---
+    "big_slime": EnemyTemplate(
+        name="Big Slime",
+        color=(60, 170, 60),
+        sprite_name="big_slime",
+        radius=36,
+        base_health=60,
+        base_damage=9,
+        speed=70,
+        base_xp=20,
+        spawn_weight=(3, -0.3),
+        biome_exclusive=True,
+        splits_into="slime",
+        split_count=(2, 3),
+    ),
+    "boar": EnemyTemplate(
+        name="Boar",
+        color=(140, 90, 60),
+        sprite_name="boar",
+        radius=26,
+        base_health=45,
+        base_damage=12,
+        speed=110,
+        base_xp=18,
+        behavior="charge",
+        behavior_params={"trigger_range": 280, "windup": 0.6, "dash_time": 0.55,
+                         "dash_speed_mult": 3.5, "recover": 0.9},
+        spawn_weight=(2, 1),
+        biome_exclusive=True,
+    ),
+    "bomb_beetle": EnemyTemplate(
+        name="Bomb Beetle",
+        color=(220, 90, 40),
+        sprite_name="bomb_beetle",
+        radius=20,
+        base_health=20,
+        base_damage=15,
+        speed=150,
+        base_xp=15,
+        behavior="bomber",
+        behavior_params={"fuse_range": 90, "fuse_time": 1.0, "radius": 110,
+                         "damage_mult": 2.0},
+        spawn_weight=(2, 0.5),
+        biome_exclusive=True,
+    ),
+    "skeleton_guard": EnemyTemplate(
+        name="Skeleton Guard",
+        color=(170, 170, 190),
+        sprite_name="skeleton_guard",
+        radius=30,
+        base_health=70,
+        base_damage=14,
+        speed=75,
+        base_xp=24,
+        spawn_weight=(1, 1),
+        biome_exclusive=True,
+        shield_arc=120,
+        turn_rate=110,
+    ),
+    "wraith": EnemyTemplate(
+        name="Wraith",
+        color=(150, 170, 220),
+        sprite_name="wraith",
+        radius=24,
+        base_health=35,
+        base_damage=12,
+        speed=120,
+        base_xp=22,
+        behavior="phase",
+        behavior_params={"visible_time": 2.5, "faded_time": 1.5, "faded_speed_mult": 1.6},
+        spawn_weight=(2, 1),
+        biome_exclusive=True,
+    ),
+    "magma_elemental": EnemyTemplate(
+        name="Magma Elemental",
+        color=(230, 90, 30),
+        sprite_name="magma_elemental",
+        radius=30,
+        base_health=80,
+        base_damage=16,
+        speed=85,
+        base_xp=30,
+        spawn_weight=(4, 1),
+        biome_exclusive=True,
+        trail=TrailDef(interval=0.35, radius=34, dps_pct=0.6, lifetime=3.0,
+                       color=(255, 90, 20)),
     ),
 }
 
@@ -119,13 +239,15 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
 
 class Projectile:
     def __init__(
-        self, x: float, y: float, angle: float, speed: float, damage: float
+        self, x: float, y: float, angle: float, speed: float, damage: float,
+        owner: Optional["Enemy"] = None,
     ) -> None:
         self.x = x
         self.y = y
         self.vx = math.cos(angle) * speed
         self.vy = math.sin(angle) * speed
         self.damage = damage
+        self.owner = owner  # enemy that fired it (for lifesteal affixes)
         self.radius = 10
         self.alive = True
         self.lifetime = 3.0  # seconds
@@ -163,12 +285,22 @@ def _get_texture(sprite_name: str) -> Optional[arcade.Texture]:
     return _texture_cache[sprite_name]
 
 
+_ALLY_TINT = arcade.types.Color(150, 255, 180)
+
+
+def _angle_diff(a: float, b: float) -> float:
+    """Signed smallest difference a - b in radians, in [-pi, pi]."""
+    return (a - b + math.pi) % (2 * math.pi) - math.pi
+
+
 class Enemy:
     def __init__(
         self, template_id: str, x: float, y: float, difficulty: float = 1.0
     ) -> None:
         self.template_id = template_id
         tmpl = ENEMY_TEMPLATES[template_id]
+        self.template = tmpl
+        self.difficulty = difficulty
 
         self.x = x
         self.y = y
@@ -177,9 +309,16 @@ class Enemy:
         self.color = tmpl.color
         self.name = tmpl.name
         self.texture = _get_texture(tmpl.sprite_name)
-        self.is_ranged = tmpl.is_ranged
+        self.behavior = BEHAVIORS[tmpl.behavior]
+        self.behavior_params = tmpl.behavior_params
+        self.ai_state: Dict[str, Any] = {}  # per-enemy scratch state for the behavior
+        self.telegraphing: bool = False  # set by behaviors before a big attack
+        self.untargetable: bool = False  # set by behaviors (e.g. faded wraith)
         self.projectile_speed = tmpl.projectile_speed
         self.shoot_range = tmpl.shoot_range
+        self.facing: float = 0.0  # radians
+        self.block_flash: float = 0.0
+        self.trail_timer: float = 0.0
 
         # Scale stats with difficulty
         self.max_health = tmpl.base_health * (DIFFICULTY_HP_SCALE**difficulty)
@@ -190,58 +329,246 @@ class Enemy:
         self.attack_cooldown = tmpl.attack_cooldown
         self.attack_timer: float = 0.0
 
+        # Active statuses by status id
+        self.statuses: Dict[str, ActiveStatus] = {}
+        # Elite affixes (empty = normal enemy)
+        self.affixes: List[AffixDef] = []
+        self._label: Optional[arcade.Text] = None
+        # Objects produced this frame (projectiles, explosions, patches)
+        self._outbox: List[Any] = []
+
         self.alive = True
+        self.ally: bool = False  # fights for the player (see make_ally)
+        self.ally_lifetime: float = 0.0
         self.is_den_spawn: bool = False  # set True for monster den wave enemies
-        self.flees: bool = tmpl.flees
         self.lifetime: Optional[float] = None  # optional despawn timer
         self.is_portal_spawn: bool = False  # set True for portal wave enemies
 
-    def update(
-        self, dt: float, player_x: float, player_y: float
-    ) -> Optional[Projectile]:
-        """Move toward or attack the player. Returns a Projectile if ranged attack fires."""
+    @property
+    def killed(self) -> bool:
+        """True if the enemy died from damage (not escaped / self-destructed)."""
+        return not self.alive and self.health <= 0
+
+    # ------------------------------------------------------------------
+    # Elites
+    # ------------------------------------------------------------------
+
+    @property
+    def is_elite(self) -> bool:
+        return bool(self.affixes)
+
+    def make_elite(self, affix_ids: List[str]) -> None:
+        """Turn this enemy into an elite with the given affixes."""
+        if not affix_ids:
+            return
+        self.affixes = [AFFIX_DEFS[a] for a in affix_ids]
+        health_mult = ELITE_HEALTH_MULT * math.prod(a.health_mult for a in self.affixes)
+        self.max_health *= health_mult
+        self.health = self.max_health
+        self.damage *= ELITE_DAMAGE_MULT * math.prod(a.damage_mult for a in self.affixes)
+        self.speed *= math.prod(a.speed_mult for a in self.affixes)
+        self.attack_cooldown *= math.prod(a.cooldown_mult for a in self.affixes)
+        self.xp_reward *= ELITE_XP_MULT
+        self.radius *= ELITE_SIZE_MULT
+
+    @property
+    def reflect_pct(self) -> float:
+        return sum(a.reflect_pct for a in self.affixes)
+
+    def on_damaged_player(self, damage: float) -> None:
+        """Called after this enemy (or its projectile) hurt the player."""
+        heal = damage * sum(a.lifesteal_pct for a in self.affixes)
+        if heal > 0 and self.alive:
+            self.health = min(self.max_health, self.health + heal)
+
+    def player_speed_mult_at(self, px: float, py: float) -> float:
+        """Slow applied to a player at (px, py) by this enemy's auras."""
+        mult = 1.0
+        for a in self.affixes:
+            if a.aura_radius > 0 and math.hypot(px - self.x, py - self.y) < a.aura_radius:
+                mult = min(mult, a.aura_player_speed_mult)
+        return mult
+
+    def split_children(self) -> List["Enemy"]:
+        """Enemies spawned when this one is killed."""
+        children: List[Enemy] = []
+
+        def near() -> Tuple[float, float]:
+            a = random.uniform(0, 2 * math.pi)
+            d = self.radius * 0.8
+            return self.x + math.cos(a) * d, self.y + math.sin(a) * d
+
+        tmpl = self.template
+        if tmpl.splits_into:
+            for _ in range(random.randint(*tmpl.split_count)):
+                children.append(Enemy(tmpl.splits_into, *near(), self.difficulty))
+        for _ in range(sum(a.split_count for a in self.affixes)):
+            copy = Enemy(self.template_id, *near(), self.difficulty)
+            copy.max_health *= ELITE_SPLIT_SCALE
+            copy.health = copy.max_health
+            copy.xp_reward = int(copy.xp_reward * ELITE_SPLIT_SCALE)
+            copy.radius *= 0.75
+            children.append(copy)
+        return children
+
+    # ------------------------------------------------------------------
+    # Allies
+    # ------------------------------------------------------------------
+
+    def make_ally(self, lifetime: float) -> None:
+        """Turn this enemy into a temporary melee ally of the player."""
+        self.ally = True
+        self.behavior = BEHAVIORS["chase"]
+        self.affixes = []
+        self.statuses = {}
+        self.untargetable = False
+        self.lifetime = lifetime
+        self.ally_lifetime = lifetime
+
+    def clone_as_ally(self, lifetime: float) -> "Enemy":
+        """A fresh copy of this enemy (same type and difficulty) as an ally."""
+        ally = Enemy(self.template_id, self.x, self.y, self.difficulty)
+        ally.make_ally(lifetime)
+        return ally
+
+    # ------------------------------------------------------------------
+    # Shield
+    # ------------------------------------------------------------------
+
+    def blocks_attack_from(self, x: float, y: float) -> bool:
+        """True if a hit coming from (x, y) lands on this enemy's shield."""
+        arc = self.template.shield_arc
+        if arc <= 0 or self.disarmed:
+            return False
+        attack_angle = math.atan2(y - self.y, x - self.x)
+        return abs(_angle_diff(attack_angle, self.facing)) <= math.radians(arc) / 2
+
+    def _turn_toward(self, target: float, dt: float) -> None:
+        rate = self.template.turn_rate
+        if rate <= 0:
+            self.facing = target
+            return
+        step = math.radians(rate) * dt
+        self.facing += max(-step, min(step, _angle_diff(target, self.facing)))
+
+    # ------------------------------------------------------------------
+    # Status effects
+    # ------------------------------------------------------------------
+
+    def apply_status(self, status_id: str, duration: float, potency: float = 0.0) -> None:
+        active = self.statuses.get(status_id)
+        if active is None:
+            self.statuses[status_id] = ActiveStatus(status_id, duration, potency)
+        else:
+            active.reapply(duration, potency)
+
+    def _update_statuses(self, dt: float) -> None:
+        for sid, active in list(self.statuses.items()):
+            if active.defn.deals_damage:
+                self.take_damage(active.potency * dt)
+            active.remaining -= dt
+            if active.remaining <= 0:
+                del self.statuses[sid]
+
+    @property
+    def immobilized(self) -> bool:
+        return any(a.defn.immobilize for a in self.statuses.values())
+
+    @property
+    def disarmed(self) -> bool:
+        return any(a.defn.disarm for a in self.statuses.values())
+
+    @property
+    def speed_factor(self) -> float:
+        """Speed multiplier from slowing statuses (0 when immobilized)."""
+        if self.immobilized:
+            return 0.0
+        factor = 1.0
+        for a in self.statuses.values():
+            if a.defn.slow:
+                factor *= max(0.0, 1.0 - a.potency)
+        return factor
+
+    @property
+    def damage_taken_mult(self) -> float:
+        return 1.0 + sum(
+            a.potency for a in self.statuses.values() if a.defn.vulnerability
+        )
+
+    # ------------------------------------------------------------------
+    # Actions used by behaviors
+    # ------------------------------------------------------------------
+
+    def move(self, dx: float, dy: float, dt: float, speed_mult: float = 1.0) -> None:
+        """Move along direction (dx, dy) (normalised here), respecting statuses."""
+        length = math.hypot(dx, dy)
+        if length == 0:
+            return
+        step = self.speed * self.speed_factor * speed_mult * dt
+        self.x += dx / length * step
+        self.y += dy / length * step
+
+    def try_shoot(self, angle: float) -> None:
+        """Fire a projectile at *angle* if the attack is off cooldown."""
+        if self.attack_timer > 0 or self.disarmed:
+            return
+        self._outbox.append(Projectile(
+            self.x, self.y, angle, self.projectile_speed, self.damage, owner=self
+        ))
+        self.attack_timer = self.attack_cooldown
+
+    def explode(self, radius: float, damage: float) -> None:
+        """Self-destruct in an explosion (removed without counting as a kill)."""
+        self._outbox.append(Explosion(self.x, self.y, radius, damage))
+        self.alive = False
+
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
+
+    def update(self, dt: float, player_x: float, player_y: float) -> List[Any]:
+        """Run statuses, facing, behavior and trail.
+
+        Returns the objects produced this frame (projectiles, explosions,
+        ground patches).
+        """
+        self._outbox = []
+        if not self.alive:
+            return self._outbox
+
         # Lifetime check
         if self.lifetime is not None:
             self.lifetime -= dt
             if self.lifetime <= 0:
                 self.alive = False
-                return None
+                return self._outbox
 
-        dx = player_x - self.x
-        dy = player_y - self.y
-        dist = math.hypot(dx, dy)
+        self._update_statuses(dt)
+        if not self.alive:
+            return self._outbox
 
         self.attack_timer -= dt
-        projectile = None
+        self.block_flash = max(0.0, self.block_flash - dt)
+        dx = player_x - self.x
+        dy = player_y - self.y
+        if not self.immobilized:
+            self._turn_toward(math.atan2(dy, dx), dt)
+        self.behavior.update(self, dt, dx, dy, math.hypot(dx, dy))
 
-        if self.flees:
-            # Flee behavior: run away from player
-            if dist > 0:
-                self.x -= (dx / dist) * self.speed * dt
-                self.y -= (dy / dist) * self.speed * dt
-        elif self.is_ranged and dist < self.shoot_range:
-            # Stay at range, shoot
-            if dist < self.shoot_range * 0.5:
-                # Too close — back away
-                if dist > 0:
-                    self.x -= (dx / dist) * self.speed * dt
-                    self.y -= (dy / dist) * self.speed * dt
-            if self.attack_timer <= 0:
-                angle = math.atan2(dy, dx)
-                projectile = Projectile(
-                    self.x, self.y, angle, self.projectile_speed, self.damage
-                )
-                self.attack_timer = self.attack_cooldown
-        else:
-            # Melee: walk toward player
-            if dist > self.attack_range and dist > 0:
-                self.x += (dx / dist) * self.speed * dt
-                self.y += (dy / dist) * self.speed * dt
-
-        return projectile
+        trail = self.template.trail
+        if trail is not None and self.alive and not self.ally:
+            self.trail_timer -= dt
+            if self.trail_timer <= 0:
+                self.trail_timer = trail.interval
+                self._outbox.append(GroundPatch(
+                    self.x, self.y, trail.radius, self.damage * trail.dps_pct,
+                    trail.lifetime, trail.color,
+                ))
+        return self._outbox
 
     def can_melee(self, player_x: float, player_y: float, player_radius: float) -> bool:
-        if self.is_ranged:
+        if (not self.alive or not self.behavior.melee or self.disarmed
+                or self.untargetable):
             return False
         dist = math.hypot(player_x - self.x, player_y - self.y)
         if dist < self.attack_range + player_radius and self.attack_timer <= 0:
@@ -250,18 +577,56 @@ class Enemy:
         return False
 
     def take_damage(self, amount: float) -> None:
-        self.health -= amount
+        self.health -= amount * self.damage_taken_mult
         if self.health <= 0:
             self.alive = False
 
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
+
     def draw(self) -> None:
+        alpha = 70 if self.untargetable else 255
+        if self.ally:
+            self._draw_ally()
+            return
+        # Elite glow and auras (behind the body)
+        for a in self.affixes:
+            if a.aura_radius > 0:
+                arcade.draw_circle_filled(self.x, self.y, a.aura_radius, (*a.color, 25))
+        if self.is_elite:
+            arcade.draw_circle_filled(
+                self.x, self.y, self.radius + 10, (*self.affixes[0].color, 70)
+            )
+
         if self.texture is not None:
             size = self.radius * 2.5
             arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, size, size)
+                self.texture, arcade.XYWH(self.x, self.y, size, size), alpha=alpha
             )
         else:
-            arcade.draw_circle_filled(self.x, self.y, self.radius, self.color)
+            arcade.draw_circle_filled(self.x, self.y, self.radius, (*self.color, alpha))
+        # Status tint (first active status)
+        if self.statuses:
+            first = next(iter(self.statuses.values()))
+            arcade.draw_circle_filled(self.x, self.y, self.radius, (*first.defn.color, 70))
+        # Telegraph ring before a big attack
+        if self.telegraphing and int(self.ai_state.get("timer", 0) * 12) % 2 == 0:
+            arcade.draw_circle_outline(self.x, self.y, self.radius + 8, (255, 255, 255), 3)
+        # Shield arc
+        arc = self.template.shield_arc
+        if arc > 0:
+            color = (255, 255, 255) if self.block_flash > 0 else (150, 160, 200)
+            if self.disarmed:
+                color = (90, 90, 100)
+            facing_deg = math.degrees(self.facing)
+            d = (self.radius + 8) * 2
+            arcade.draw_arc_outline(
+                self.x, self.y, d, d, color,
+                facing_deg - arc / 2, facing_deg + arc / 2, 6,
+            )
+        if self.untargetable:
+            return  # faded: no health bar
         # Health bar
         bar_w = self.radius * 2.5
         bar_h = 6
@@ -272,6 +637,38 @@ class Enemy:
         arcade.draw_lrbt_rectangle_filled(
             bx, bx + bar_w * ratio, by, by + bar_h, (220, 40, 40)
         )
+        # Status pips above the health bar
+        for i, active in enumerate(self.statuses.values()):
+            arcade.draw_circle_filled(bx + 4 + i * 10, by + bar_h + 6, 4, active.defn.color)
+        # Elite affix names
+        if self.is_elite:
+            if self._label is None:
+                self._label = arcade.Text(
+                    " ".join(a.name for a in self.affixes), 0, 0,
+                    self.affixes[0].color, 10, anchor_x="center", bold=True,
+                )
+            self._label.x = self.x
+            self._label.y = by + bar_h + 14
+            self._label.draw()
+
+    def _draw_ally(self) -> None:
+        """Allies: ghostly green body with a lifetime bar."""
+        arcade.draw_circle_filled(self.x, self.y, self.radius + 6, (80, 255, 140, 60))
+        if self.texture is not None:
+            size = self.radius * 2.5
+            arcade.draw_texture_rect(
+                self.texture, arcade.XYWH(self.x, self.y, size, size),
+                color=_ALLY_TINT, alpha=200,
+            )
+        else:
+            arcade.draw_circle_filled(self.x, self.y, self.radius, (120, 255, 160, 200))
+        if self.lifetime is not None and self.ally_lifetime > 0:
+            bar_w = self.radius * 2.5
+            bx = self.x - bar_w / 2
+            by = self.y + self.radius + 6
+            ratio = max(0.0, self.lifetime / self.ally_lifetime)
+            arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by, by + 4, (40, 60, 40))
+            arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w * ratio, by, by + 4, (80, 255, 140))
 
 
 # ---------------------------------------------------------------------------
@@ -288,21 +685,19 @@ def difficulty_at(x: float, y: float) -> float:
 def choose_template(difficulty: float, biome_weights: Dict[str, float] | None = None) -> str:
     """Choose an enemy template weighted by difficulty and biome.
 
-    *biome_weights* is an optional dict mapping template id to a multiplier
-    that comes from the current biome definition.
+    Each template's ``spawn_weight`` gives its weight at *difficulty*.
+    *biome_weights* maps template id to a multiplier from the current biome;
+    templates not listed get 1.0, or 0.0 if they are ``biome_exclusive``.
     """
-    # At low difficulty, mostly slimes & bats; archers & skeletons appear later
-    weights: Dict[str, float] = {
-        "slime": max(0, 10 - difficulty),
-        "bat": max(0, 8 - difficulty * 0.3),
-        "skeleton": max(0, difficulty * 2 - 1),
-        "archer": max(0, difficulty * 1.5 - 2),
-    }
-    # Apply biome multipliers
-    if biome_weights:
-        for tid, mult in biome_weights.items():
-            if tid in weights:
-                weights[tid] *= mult
+    biome_weights = biome_weights or {}
+    weights: Dict[str, float] = {}
+    for tid, tmpl in ENEMY_TEMPLATES.items():
+        base, per_difficulty = tmpl.spawn_weight
+        w = max(0.0, base + per_difficulty * difficulty)
+        default_mult = 0.0 if tmpl.biome_exclusive else 1.0
+        w *= biome_weights.get(tid, default_mult)
+        if w > 0:
+            weights[tid] = w
     total = sum(weights.values())
     if total == 0:
         return "skeleton"
@@ -334,7 +729,9 @@ def spawn_enemies(
 
         diff = difficulty_at(ex, ey)
         tid = choose_template(diff, biome_weights)
-        enemies.append(Enemy(tid, ex, ey, diff))
+        enemy = Enemy(tid, ex, ey, diff)
+        enemy.make_elite(roll_affixes(diff))
+        enemies.append(enemy)
 
 
 def despawn_far_enemies(enemies: List[Enemy], player_x: float, player_y: float) -> None:

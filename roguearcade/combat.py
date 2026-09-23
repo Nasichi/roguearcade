@@ -3,6 +3,11 @@
 The :class:`SwordAttack` handles the visual arc and hit-detection for a melee
 swing.  It is intentionally separated from the player so that different attack
 styles can be swapped in later.
+
+The swing is drawn as the pixel-art ``sword_blade`` sprite (tip up in the
+image), rotated to the leading edge of the swing and scaled so its length
+equals the reach — the sword grows with the Range stat.  A faint arc trails
+behind it to show the area that was hit.
 """
 
 from __future__ import annotations
@@ -14,6 +19,9 @@ from typing import List, TYPE_CHECKING
 import arcade
 
 from roguearcade.constants import SWORD_SWING_DURATION
+from roguearcade.sprites import get_sprite
+
+SWORD_SPRITE = "sword_blade"
 
 if TYPE_CHECKING:
     from roguearcade.enemies import Enemy
@@ -96,6 +104,29 @@ class SwordAttack:
         start_angle = self.angle - half_arc
         sweep_end = start_angle + 2 * half_arc * self.progress
 
+        tex = get_sprite(SWORD_SPRITE)
+        if tex is None:
+            self._draw_arc(start_angle, sweep_end, alpha=int(180 * (1 - self.progress)))
+            self._draw_edge_line(sweep_end)
+            return
+
+        # Soft trail behind the blade, then the blade on the leading edge
+        self._draw_arc(start_angle, sweep_end, alpha=int(70 * (1 - self.progress)),
+                       color=(190, 215, 255))
+        scale = self.reach / tex.height  # uniform scale keeps pixels square
+        cx = self.cx + math.cos(sweep_end) * self.reach / 2
+        cy = self.cy + math.sin(sweep_end) * self.reach / 2
+        arcade.draw_texture_rect(
+            tex,
+            arcade.XYWH(cx, cy, tex.width * scale, self.reach),
+            # Sprite points up; arcade rotates clockwise in degrees
+            angle=90 - math.degrees(sweep_end),
+            pixelated=True,
+        )
+
+    def _draw_arc(self, start_angle: float, sweep_end: float, alpha: int,
+                  color=(255, 255, 255)) -> None:
+        """Filled wedge from the swing start to its leading edge."""
         # Draw filled arc segments
         num_segments = max(int(self.arc_degrees * self.progress / 5), 3)
         points = [(self.cx, self.cy)]
@@ -107,9 +138,7 @@ class SwordAttack:
             points.append((px, py))
 
         if len(points) >= 3:
-            # Fade out as the swing progresses
-            alpha = int(180 * (1 - self.progress))
-            color = (255, 255, 255, alpha)
+            color = (*color, alpha)
             for i in range(1, len(points) - 1):
                 arcade.draw_triangle_filled(
                     points[0][0],
@@ -121,7 +150,8 @@ class SwordAttack:
                     color,
                 )
 
-        # Leading edge line
+    def _draw_edge_line(self, sweep_end: float) -> None:
+        """Fallback leading edge when the sword sprite is missing."""
         edge_angle = sweep_end
         ex = self.cx + self.reach * math.cos(edge_angle)
         ey = self.cy + self.reach * math.sin(edge_angle)

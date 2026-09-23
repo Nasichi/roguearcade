@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Optional, List
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import os
 
@@ -11,8 +11,12 @@ import arcade
 
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
+    HOTBAR_SLOTS,
+    HOTBAR_STACK,
+    PICKUP_RADIUS,
     PLAYER_COLOR,
     PLAYER_MAX_HEALTH,
+    PLAYER_MAX_SPEED,
     PLAYER_RADIUS,
     PLAYER_SPEED,
     SLOT_ARMOR,
@@ -23,12 +27,30 @@ from roguearcade.constants import (
     SLOT_LEGS,
     SLOT_NECKLACE,
     SLOT_RING,
+    SLOT_RING2,
     SLOT_SHOULDERPADS,
     SLOT_SWORD,
     SPRITE_DIR,
 )
+from roguearcade.buffs import ActiveBuff
+from roguearcade.consumables import CONSUMABLE_DEFS
+from roguearcade.perks import PERK_DEFS, xp_to_next_level
 from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
+from roguearcade.effects import (
+    DamagedEvent,
+    Effect,
+    HitEvent,
+    KillEvent,
+    TickEvent,
+    UseEvent,
+    stat_add,
+    stat_mult,
+    trigger,
+)
+
+if TYPE_CHECKING:
+    from roguearcade.enemies import Enemy
 
 
 # Item texture cache for equipment overlay
@@ -56,6 +78,7 @@ _EQUIP_OFFSETS = {
     SLOT_LEGS: (0, -20, 24),
     SLOT_FEET: (0, -30, 20),
     SLOT_RING: (16, -6, 16),
+    SLOT_RING2: (-16, -6, 16),
     SLOT_NECKLACE: (0, 12, 16),
 }
 
@@ -73,13 +96,24 @@ class Player:
         self.equipment: Equipment = equipment
         self.sword_upgrades: SwordUpgrades = sword_upgrades
 
+        # Buffs and perks feed active_effects(), which max_health reads below,
+        # so they must exist before the stats are set
+        self.buffs: Dict[str, ActiveBuff] = {}  # buff id -> active buff
+        self.perks: Dict[str, int] = {}  # perk id -> stacks
+        # Per-effect scratch state (keyed by id of the effect's params)
+        self.effect_state: Dict[int, Dict[str, Any]] = {}
+        # World objects produced by effects this frame (drained by GameView)
+        self._outbox: List[Any] = []
+
         # Stats
         self.base_max_health: float = PLAYER_MAX_HEALTH
         self.health: float = self.max_health
         self.base_speed: float = PLAYER_SPEED
 
-        # XP
+        # XP (spendable) and in-run level (from XP earned, see perks.py)
         self.xp: int = 0
+        self.level: int = 1
+        self.level_xp: float = 0.0  # level XP earned toward the next level
 
         # Movement input state
         self.move_up = False
@@ -97,6 +131,9 @@ class Player:
         # Speed multiplier (e.g., reduced by hazards)
         self.speed_multiplier: float = 1.0
 
+        # Consumable hotbar: each slot is [consumable_id, count] or None
+        self.hotbar: List[Optional[List[Any]]] = [None] * HOTBAR_SLOTS
+
         # Sprite
         self.texture: arcade.Texture | None = None
         path = os.path.join(SPRITE_DIR, "player.png")
@@ -107,20 +144,89 @@ class Player:
     # Derived stats
     # ------------------------------------------------------------------
 
+    def active_effects(self) -> List[Effect]:
+        """Every effect currently applying to the player."""
+        effects = self.equipment.active_effects() + self.sword_upgrades.active_effects()
+        for buff in self.buffs.values():
+            effects.extend(buff.defn.effects)
+        for perk_id, stacks in self.perks.items():
+            effects.extend(PERK_DEFS[perk_id].effects * stacks)
+        return effects
+
+    # ------------------------------------------------------------------
+    # Leveling and perks
+    # ------------------------------------------------------------------
+
+    @property
+    def xp_to_next_level(self) -> int:
+        return xp_to_next_level(self.level)
+
+    def add_level_xp(self, amount: float) -> int:
+        """Count level XP toward leveling.  Returns the number of levels gained."""
+        self.level_xp += amount
+        gained = 0
+        while self.level_xp >= self.xp_to_next_level:
+            self.level_xp -= self.xp_to_next_level
+            self.level += 1
+            gained += 1
+        return gained
+
+    def add_perk(self, perk_id: str) -> None:
+        self.perks[perk_id] = self.perks.get(perk_id, 0) + 1
+
+    def stat(self, name: str, base: float = 0.0) -> float:
+        """(base + item stats + additive effects) * multiplicative effects."""
+        effects = self.active_effects()
+        total = base + self.equipment.total_stat(name) + stat_add(effects, name)
+        return total * stat_mult(effects, name)
+
     @property
     def max_health(self) -> float:
-        return self.base_max_health + self.equipment.total_stat("max_health")
+        return self.stat("max_health", self.base_max_health)
 
     @property
     def speed(self) -> float:
-        base = self.base_speed + self.equipment.total_stat("speed")
-        base += self.equipment.total_speed_bonus()
-        base *= self.equipment.curse_speed_mult()
-        return base
+        """Movement speed, capped at PLAYER_MAX_SPEED (hazards slow on top of this)."""
+        return min(self.stat("speed", self.base_speed), PLAYER_MAX_SPEED)
 
     @property
     def armor(self) -> float:
-        return self.equipment.total_stat("armor")
+        return self.stat("armor")
+
+    @property
+    def attack_damage(self) -> float:
+        """Current sword damage (used by swings and damage-scaled effects)."""
+        return self.stat("damage", self.sword_upgrades.stat_value("damage"))
+
+    @property
+    def attack_range(self) -> float:
+        return self.stat("range", self.sword_upgrades.stat_value("range"))
+
+    @property
+    def attack_arc(self) -> float:
+        return self.stat("arc", self.sword_upgrades.stat_value("arc"))
+
+    def stat_snapshot(self) -> Dict[str, float]:
+        """Derived stats shown in the inventory and item comparisons (see DISPLAY_STATS)."""
+        return {
+            "max_health": self.max_health,
+            "armor": self.armor,
+            "speed": self.speed,
+            "damage": self.attack_damage,
+            "range": self.attack_range,
+            "arc": self.attack_arc,
+            "pickup_radius": self.pickup_radius,
+        }
+
+    @property
+    def pickup_radius(self) -> float:
+        """Reach beyond the player's radius for picking up drops."""
+        return self.stat("pickup_radius", PICKUP_RADIUS)
+
+    @property
+    def is_moving(self) -> bool:
+        moving = (self.move_up != self.move_down) or (self.move_left != self.move_right)
+        return moving and self.speed_multiplier > 0
 
     # ------------------------------------------------------------------
     # Actions
@@ -135,37 +241,103 @@ class Player:
         if sword is None:
             return
 
-        su = self.sword_upgrades
         angle = math.atan2(target_y - self.y, target_x - self.x)
-        damage = su.stat_value("damage") + self.equipment.total_damage_bonus()
-        # Fire enchantment bonus
-        fire_pct = self.equipment.total_fire_bonus_pct()
-        if fire_pct > 0:
-            damage *= 1.0 + fire_pct
         self.attack = SwordAttack(
             cx=self.x,
             cy=self.y,
             angle=angle,
-            damage=damage,
-            reach=su.stat_value("range"),
-            arc_degrees=su.stat_value("arc"),
+            damage=self.attack_damage,
+            reach=self.attack_range,
+            arc_degrees=self.attack_arc,
         )
 
-    def take_damage(self, raw_damage: float) -> float:
-        """Apply damage reduced by armor, modified by curse penalties. Returns actual damage taken."""
+    def take_damage(
+        self, raw_damage: float, attacker: Optional["Enemy"] = None,
+        grant_invincibility: bool = True,
+    ) -> float:
+        """Apply damage reduced by armor and scaled by damage_taken effects.
+
+        *attacker* is the enemy that dealt the hit (None for projectiles and
+        area damage).  Returns actual damage taken.
+        """
         if self.invincible_timer > 0:
             return 0
         reduced = max(1, raw_damage - self.armor)
-        reduced *= self.equipment.curse_damage_taken_mult()
+        reduced *= stat_mult(self.active_effects(), "damage_taken")
+        if reduced <= 0:
+            return 0  # fully negated (e.g. invulnerability buff)
         self.health -= reduced
-        self.invincible_timer = self.invincible_duration
+        if grant_invincibility:
+            self.invincible_timer = self.invincible_duration
+        trigger(self.active_effects(), "on_damaged", DamagedEvent(self, attacker, reduced))
         return reduced
+
+    def heal(self, amount: float) -> None:
+        self.health = min(self.health + amount, self.max_health)
+
+    def modify_hit_damage(
+        self, enemy: "Enemy", damage: float, enemies: List["Enemy"]
+    ) -> float:
+        """Let before_hit effects (e.g. Executioner) adjust a sword hit's damage."""
+        event = HitEvent(self, enemy, damage, enemies)
+        trigger(self.active_effects(), "before_hit", event)
+        return event.damage
+
+    def on_hit(self, enemy: "Enemy", damage: float, enemies: List["Enemy"]) -> None:
+        """Notify effects that the sword hit *enemy* for *damage*."""
+        trigger(self.active_effects(), "on_hit", HitEvent(self, enemy, damage, enemies))
+
+    def on_kill(self, enemy: "Enemy", enemies: List["Enemy"]) -> None:
+        """Notify effects that *enemy* died."""
+        trigger(self.active_effects(), "on_kill", KillEvent(self, enemy, enemies))
 
     def take_hazard_damage(self, raw_damage: float) -> float:
         """Apply environmental hazard damage (ignores invincibility frames, reduced by armor)."""
         reduced = max(1, raw_damage - self.armor * 0.5)
+        reduced *= stat_mult(self.active_effects(), "damage_taken")
         self.health -= reduced
         return reduced
+
+    # ------------------------------------------------------------------
+    # Buffs, world output, consumables
+    # ------------------------------------------------------------------
+
+    def add_buff(self, buff_id: str, duration: float) -> None:
+        """Apply a timed buff; re-applying refreshes the longer duration."""
+        active = self.buffs.get(buff_id)
+        if active is None:
+            self.buffs[buff_id] = ActiveBuff(buff_id, duration)
+        else:
+            active.remaining = max(active.remaining, duration)
+
+    def emit(self, obj: Any) -> None:
+        """Hand a world object (explosion, patch, ally, beam) to GameView."""
+        self._outbox.append(obj)
+
+    def take_outbox(self) -> List[Any]:
+        out, self._outbox = self._outbox, []
+        return out
+
+    def add_consumable(self, consumable_id: str) -> bool:
+        """Put a consumable on the hotbar.  Returns False if there is no room."""
+        for slot in self.hotbar:
+            if slot is not None and slot[0] == consumable_id and slot[1] < HOTBAR_STACK:
+                slot[1] += 1
+                return True
+        for i, slot in enumerate(self.hotbar):
+            if slot is None:
+                self.hotbar[i] = [consumable_id, 1]
+                return True
+        return False
+
+    def use_hotbar(self, index: int) -> Optional[str]:
+        """Use the consumable in hotbar slot *index*.  Returns its id, or None."""
+        if not 0 <= index < len(self.hotbar) or self.hotbar[index] is None:
+            return None
+        consumable_id, count = self.hotbar[index]
+        trigger(CONSUMABLE_DEFS[consumable_id].effects, "on_use", UseEvent(self))
+        self.hotbar[index] = [consumable_id, count - 1] if count > 1 else None
+        return consumable_id
 
     # ------------------------------------------------------------------
     # Update
@@ -192,6 +364,15 @@ class Player:
         if self.invincible_timer > 0:
             self.invincible_timer -= dt
 
+        # Buff timers
+        for bid, buff in list(self.buffs.items()):
+            buff.remaining -= dt
+            if buff.remaining <= 0:
+                del self.buffs[bid]
+
+        # Per-frame effects (e.g. regeneration)
+        trigger(self.active_effects(), "on_tick", TickEvent(self, dt))
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -215,6 +396,12 @@ class Player:
         # Draw equipped items on player model
         self._draw_equipment()
 
+        # One ring per active buff, in the buff's color
+        for i, buff in enumerate(self.buffs.values()):
+            arcade.draw_circle_outline(
+                self.x, self.y, self.radius + 6 + i * 5, (*buff.defn.color, 200), 3
+            )
+
         # Sword swing
         if self.attack is not None:
             self.attack.draw()
@@ -226,7 +413,7 @@ class Player:
             if item is None:
                 continue
             x_off, y_off, sz = offsets
-            tex = _get_equip_texture(slot)
+            tex = _get_equip_texture(item.slot)
             if tex is not None:
                 # Draw with rarity-tinted glow behind
                 rcolor = item.rarity_color

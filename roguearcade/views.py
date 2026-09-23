@@ -9,6 +9,7 @@ from typing import List, Optional
 import arcade
 import arcade.key as keys
 
+from roguearcade.areas import Beam, Explosion, GroundPatch
 from roguearcade.biomes import (
     HAZARD_RADIUS,
     Landmark,
@@ -22,6 +23,9 @@ from roguearcade.constants import (
     BLOOD_MOON_INTERVAL,
     BLOOD_MOON_SPEED_BOOST,
     BLOOD_MOON_XP_MULT,
+    CONSUMABLE_DROP_CHANCE,
+    CONSUMABLE_DROP_LIFETIME,
+    DIFFICULTY_XP_SCALE,
     EQUIPMENT_SLOTS,
     HAZARD_DAMAGE_TICK,
     ITEM_DROP_CHANCE,
@@ -32,16 +36,29 @@ from roguearcade.constants import (
     PORTAL_RADIUS,
     PORTAL_SPAWN_CHANCE,
     PORTAL_WAVE_SIZE,
+    SALVAGE_BASE_XP,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SLOT_COLORS,
+    SLOT_LABELS,
     SLOT_SWORD,
-    SPRITE_DIR,
     TREASURE_GOBLIN_DROP_COUNT,
     TREASURE_GOBLIN_LIFETIME,
     TREASURE_GOBLIN_SPAWN_CHANCE,
+    UNIQUE_DROP_CHANCE_DEN,
+    UNIQUE_DROP_CHANCE_PORTAL,
     WORLD_SIZE,
 )
+from roguearcade.consumables import CONSUMABLE_DEFS, roll_consumable
+from roguearcade.perks import PERK_DEFS, roll_perk_choices
+from roguearcade.comparison import best_comparison, compare_item
+from roguearcade.inventory_ui import (
+    draw_drop_indicator,
+    draw_inventory,
+    draw_swap_prompt,
+    slot_label,
+)
+from roguearcade.sprites import get_sprite, item_sprite
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
@@ -57,15 +74,16 @@ from roguearcade.items import (
     Equipment,
     ITEM_SETS,
     Item,
-    ITEM_TEMPLATES,
     RARITY_DEFS,
     RARITY_ORDER,
     SWORD_SKILL_DEFS,
     SWORD_STAT_DEFS,
     SwordUpgrades,
+    droppable_template_ids,
     roll_curse,
     roll_enchantment,
     roll_rarity,
+    roll_unique,
 )
 from roguearcade.persistence import load_sword, save_sword
 from roguearcade.player import Player
@@ -226,9 +244,17 @@ class GameView(arcade.View):
         # Enemies & projectiles
         self.enemies: List[Enemy] = []
         self.projectiles: List[Projectile] = []
+        # Temporary allies (e.g. raised by the Crown of the Lich)
+        self.allies: List[Enemy] = []
+        # Area effects: damaging ground patches, and short-lived visuals
+        # (explosions, beams) that only need update/draw/alive
+        self.ground_patches: List[GroundPatch] = []
+        self.fx: list = []
+        self.patch_damage_timer: float = 0.0
 
-        # Item drops on ground
+        # Item and consumable drops on ground
         self.item_drops: List[_ItemDrop] = []
+        self.consumable_drops: List[_ConsumableDrop] = []
 
         # Stats
         self.enemies_killed = 0
@@ -244,8 +270,14 @@ class GameView(arcade.View):
         self.sword_submenu_open = False
         self.sword_submenu_selected = 0
 
-        # Item swap prompt state
+        # Level-up perk choice (overlay is open while perk_choices is non-empty)
+        self.pending_level_ups = 0
+        self.perk_choices: List[str] = []
+        self.perk_selected = 0
+
+        # Item swap prompt state (swap_slot: which equipment slot to replace)
         self.pending_swap: Optional[_ItemDrop] = None
+        self.swap_slot: str = ""
 
         # Mouse state (for continuous attacking)
         self.mouse_held = False
@@ -294,7 +326,12 @@ class GameView(arcade.View):
     # ------------------------------------------------------------------
 
     def on_key_press(self, key: int, modifiers: int) -> None:
-        # Item swap prompt takes priority
+        # Perk choice takes priority (it only opens when no other overlay is up)
+        if self.perk_choices:
+            self._handle_perk_input(key)
+            return
+
+        # Item swap prompt
         if self.pending_swap is not None:
             self._handle_swap_input(key)
             return
@@ -313,7 +350,9 @@ class GameView(arcade.View):
             self._handle_upgrade_input(key)
             return
 
-        if key == keys.W:
+        if key in _HOTBAR_KEYS:
+            self._use_hotbar(_HOTBAR_KEYS.index(key))
+        elif key == keys.W:
             self.player.move_up = True
         elif key == keys.S:
             self.player.move_down = True
@@ -333,6 +372,13 @@ class GameView(arcade.View):
             self.player.move_right = False
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
+        if self.perk_choices:
+            if button == arcade.MOUSE_BUTTON_LEFT:
+                for i, (left, right, bottom, top) in enumerate(self._perk_card_rects()):
+                    if left <= x <= right and bottom <= y <= top:
+                        self._pick_perk(i)
+                        break
+            return
         if button == arcade.MOUSE_BUTTON_RIGHT:
             if self.pending_swap is not None:
                 # Decline swap
@@ -366,14 +412,6 @@ class GameView(arcade.View):
     # Upgrade menu input
     # ------------------------------------------------------------------
 
-    def _upgradable_items(self):
-        """Return list of (slot, item) for non-sword equipped items."""
-        return [
-            (slot, item)
-            for slot, item in self.equipment.equipped_items()
-            if slot != SLOT_SWORD
-        ]
-
     def _sword_submenu_entries(self):
         """Return list of entries for the sword sub-menu.
 
@@ -388,28 +426,23 @@ class GameView(arcade.View):
             self._handle_sword_submenu_input(key)
             return
 
-        # Main upgrade menu: sword entry + non-sword items
-        # Index 0 is always sword, rest are equipment items
-        items = self._upgradable_items()
-        total = 1 + len(items)  # sword + equipment
-
+        # Inventory: one row per equipment slot (sword row opens the sword menu)
+        total = len(EQUIPMENT_SLOTS)
         if key in (keys.UP, keys.W):
             self.upgrade_selected = (self.upgrade_selected - 1) % total
         elif key in (keys.DOWN, keys.S):
             self.upgrade_selected = (self.upgrade_selected + 1) % total
         elif key in (keys.RETURN, keys.SPACE):
-            if self.upgrade_selected == 0:
-                # Open sword sub-menu
+            slot = EQUIPMENT_SLOTS[self.upgrade_selected]
+            item = self.equipment.get(slot)
+            if slot == SLOT_SWORD:
                 self.sword_submenu_open = True
                 self.sword_submenu_selected = 0
-            else:
-                idx = self.upgrade_selected - 1
-                if idx < len(items):
-                    slot, item = items[idx]
-                    cost = item.upgrade_cost()
-                    if self.player.xp >= cost:
-                        self.player.xp -= cost
-                        item.level_up()
+            elif item is not None:
+                cost = item.upgrade_cost()
+                if self.player.xp >= cost:
+                    self.player.xp -= cost
+                    item.level_up()
 
     def _handle_sword_submenu_input(self, key: int) -> None:
         entries = self._sword_submenu_entries()
@@ -444,23 +477,98 @@ class GameView(arcade.View):
 
     def _handle_swap_input(self, key: int) -> None:
         """Handle input for the item swap prompt."""
-        if key in (keys.Y,):
-            drop = self.pending_swap
-            self.equipment.equip(drop.item)
+        drop = self.pending_swap
+        if key == keys.Y:
+            self.equipment.equip(drop.item, self.swap_slot)
             drop.picked_up = True
             self.pending_swap = None
         elif key in (keys.N, keys.ESCAPE):
-            drop = self.pending_swap
             drop.declined = True
             self.pending_swap = None
+        elif key == keys.X:
+            xp = self._salvage_value(drop.item)
+            self._gain_xp(xp)
+            drop.picked_up = True
+            self.pending_swap = None
+            self._show_notification(f"Salvaged {drop.item.display_name}: +{xp} XP")
+        elif key == keys.C:
+            # Cycle which slot to compare/replace (e.g. Ring 1 / Ring 2)
+            slots = self.equipment.slots_for(drop.item)
+            self.swap_slot = slots[(slots.index(self.swap_slot) + 1) % len(slots)]
+
+    # ------------------------------------------------------------------
+    # XP, leveling and perks
+    # ------------------------------------------------------------------
+
+    def _gain_xp(self, amount: int) -> None:
+        """Grant spendable XP; it also counts toward the in-run level.
+
+        Level XP is normalized by the distance XP multiplier, so level-up
+        pacing doesn't speed up deeper in the world.
+        """
+        self.player.xp += amount
+        self.total_xp_earned += amount
+        diff = difficulty_at(self.player.x, self.player.y)
+        level_xp = amount / DIFFICULTY_XP_SCALE ** diff
+        self.pending_level_ups += self.player.add_level_xp(level_xp)
+
+    def _open_level_up(self) -> None:
+        self.perk_choices = roll_perk_choices(self.player.perks)
+        self.perk_selected = 0
+        if not self.perk_choices:
+            self.pending_level_ups = 0  # every perk is maxed
+
+    def _pick_perk(self, index: int) -> None:
+        if not 0 <= index < len(self.perk_choices):
+            return
+        perk_id = self.perk_choices[index]
+        self.player.add_perk(perk_id)
+        self.pending_level_ups -= 1
+        self.perk_choices = []
+        self._show_notification(f"Perk gained: {PERK_DEFS[perk_id].name}")
+        if self.pending_level_ups > 0:
+            self._open_level_up()
+
+    def _handle_perk_input(self, key: int) -> None:
+        n = len(self.perk_choices)
+        if key in _HOTBAR_KEYS[:n]:
+            self._pick_perk(_HOTBAR_KEYS.index(key))
+        elif key in (keys.LEFT, keys.A):
+            self.perk_selected = (self.perk_selected - 1) % n
+        elif key in (keys.RIGHT, keys.D):
+            self.perk_selected = (self.perk_selected + 1) % n
+        elif key in (keys.RETURN, keys.SPACE):
+            self._pick_perk(self.perk_selected)
+
+    def _perk_card_rects(self) -> List[tuple]:
+        """(left, right, bottom, top) of each perk card in screen space."""
+        w, h, gap = 340, 220, 30
+        n = len(self.perk_choices)
+        left0 = SCREEN_WIDTH / 2 - (n * w + (n - 1) * gap) / 2
+        bottom = SCREEN_HEIGHT / 2 - h / 2 - 20
+        return [(left0 + i * (w + gap), left0 + i * (w + gap) + w, bottom, bottom + h)
+                for i in range(n)]
+
+    def _salvage_value(self, item: Item) -> int:
+        """XP for salvaging *item*: level x rarity, scaled like enemy XP by distance."""
+        diff = difficulty_at(self.player.x, self.player.y)
+        value = (SALVAGE_BASE_XP * item.level * item.rarity_def.stat_multiplier
+                 * DIFFICULTY_XP_SCALE ** diff)
+        return max(1, int(value))
+
+    def _use_hotbar(self, index: int) -> None:
+        used = self.player.use_hotbar(index)
+        if used is not None:
+            self._show_notification(f"Used {CONSUMABLE_DEFS[used].name}")
 
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
 
     def on_update(self, delta_time: float) -> None:
-        if self.upgrade_open or self.pending_swap is not None or self.merchant_open:
-            return  # pause while upgrading, swap prompt, or merchant
+        if (self.upgrade_open or self.pending_swap is not None or self.merchant_open
+                or self.perk_choices):
+            return  # pause while upgrading, swap prompt, merchant, or perk choice
 
         dt = delta_time
 
@@ -468,12 +576,17 @@ class GameView(arcade.View):
         if self.mouse_held:
             self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
 
-        # Apply hazard speed modifier
+        # Apply hazard speed modifier and enemy auras (e.g. Frost Aura elites)
         hazard = player_hazard(self.player.x, self.player.y)
         if hazard is not None:
             self.player.speed_multiplier = hazard.speed_multiplier
         else:
             self.player.speed_multiplier = 1.0
+        px, py = self.player.x, self.player.y
+        self.player.speed_multiplier *= min(
+            (e.player_speed_mult_at(px, py) for e in self.enemies if e.is_elite),
+            default=1.0,
+        )
 
         self.player.update(dt)
 
@@ -490,13 +603,6 @@ class GameView(arcade.View):
                 self.hazard_damage_timer = HAZARD_DAMAGE_TICK
         else:
             self.hazard_damage_timer = 0.0
-
-        # Health regen (from set bonuses + enchantments)
-        regen = self.equipment.total_regen_per_sec()
-        if regen > 0:
-            self.player.health = min(
-                self.player.health + regen * dt, self.player.max_health
-            )
 
         # Landmark interactions
         self._check_landmarks()
@@ -542,32 +648,21 @@ class GameView(arcade.View):
             # Temporarily boost speed during blood moon
             original_speed = enemy.speed
             enemy.speed *= speed_mult
-            proj = enemy.update(dt, self.player.x, self.player.y)
+            emitted = enemy.update(dt, self.player.x, self.player.y)
             enemy.speed = original_speed
-            if proj is not None:
-                self.projectiles.append(proj)
+            for obj in emitted:
+                self._add_world_object(obj)
 
-            # Melee hit on player
+            # Melee hit on player (on_damaged effects such as thorns fire inside)
             if enemy.can_melee(self.player.x, self.player.y, self.player.radius):
-                dmg_taken = self.player.take_damage(enemy.damage)
-                # Thorns reflect
-                thorns_pct = self.equipment.total_thorns_pct()
-                if thorns_pct > 0 and dmg_taken > 0:
-                    enemy.take_damage(dmg_taken * thorns_pct)
+                dmg_taken = self.player.take_damage(enemy.damage, attacker=enemy)
+                enemy.on_damaged_player(dmg_taken)
+
+        # Allies fight nearby enemies
+        self._update_allies(dt)
 
         # Sword hits on enemies
-        attack = self.player.attack
-        if attack is not None and attack.alive:
-            for enemy in self.enemies:
-                if attack.hits_enemy(enemy):
-                    enemy.take_damage(attack.damage)
-                    # Apply lifesteal skill
-                    if self.sword_upgrades.has_skill("lifesteal"):
-                        pct = SWORD_SKILL_DEFS["lifesteal"].params["percent"]
-                        heal = attack.damage * pct
-                        self.player.health = min(
-                            self.player.health + heal, self.player.max_health
-                        )
+        self._resolve_sword_hits()
 
         # Update projectiles
         for proj in self.projectiles:
@@ -577,64 +672,90 @@ class GameView(arcade.View):
             if dist < self.player.radius + proj.radius:
                 dmg_taken = self.player.take_damage(proj.damage)
                 proj.alive = False
-                # Thorns doesn't really apply to projectiles (no enemy to reflect to)
+                if proj.owner is not None:
+                    proj.owner.on_damaged_player(dmg_taken)
 
         self.projectiles = [p for p in self.projectiles if p.alive]
 
-        # Remove dead enemies, grant XP, drop items
+        # Area effects: explosions (visual only after impact) and ground patches
+        self._update_area_effects(dt)
+
+        # Remove dead enemies, grant XP, drop items, spawn split children.
+        # Enemies that left without being killed (escaped, self-destructed)
+        # give no reward but still count toward den / portal waves.
         alive_enemies = []
+        spawned: List[Enemy] = []
         xp_mult = BLOOD_MOON_XP_MULT if self.blood_moon_active else 1.0
         for enemy in self.enemies:
             if enemy.alive:
                 alive_enemies.append(enemy)
-            else:
-                # Treasure goblin that escaped (lifetime expired) — no reward
-                if (enemy.template_id == "treasure_goblin"
-                        and enemy.health > 0):
-                    self.treasure_goblin = None
-                    self._show_notification("The Treasure Goblin escaped!")
-                    continue
-                xp = int(enemy.xp_reward * xp_mult)
-                self.player.xp += xp
-                self.total_xp_earned += xp
+                continue
+            is_goblin = enemy.template_id == "treasure_goblin"
+            if enemy.killed:
+                self.player.on_kill(enemy, self.enemies)
+                for item in self.equipment.register_kill():
+                    self._show_notification(
+                        f"The curse on {item.name} lifted! It is now {item.display_name}"
+                    )
+                self._try_drop_consumable(enemy)
+                self._gain_xp(int(enemy.xp_reward * xp_mult))
                 self.enemies_killed += 1
                 # Treasure goblin killed — drops a shower of items
-                if enemy.template_id == "treasure_goblin":
+                if is_goblin:
                     self._drop_treasure_goblin_loot(enemy)
-                    self.treasure_goblin = None
                 else:
-                    self._try_drop_item(enemy)
-                # Track den wave kills
-                if self.active_den is not None and enemy.is_den_spawn:
-                    self.den_enemies_remaining -= 1
-                    if self.den_enemies_remaining <= 0:
-                        self._complete_den()
-                # Track portal wave kills
-                if self.portal is not None and enemy.is_portal_spawn:
-                    self.portal_enemies_remaining -= 1
-                    if self.portal_enemies_remaining <= 0:
-                        self._complete_portal()
+                    self._try_drop_item(enemy, guaranteed=enemy.is_elite)
+                spawned.extend(enemy.split_children())
+            elif is_goblin:
+                self._show_notification("The Treasure Goblin escaped!")
+            if is_goblin:
+                self.treasure_goblin = None
+            # Track den wave
+            if self.active_den is not None and enemy.is_den_spawn:
+                self.den_enemies_remaining -= 1
+                if self.den_enemies_remaining <= 0:
+                    self._complete_den()
+            # Track portal wave
+            if self.portal is not None and enemy.is_portal_spawn:
+                self.portal_enemies_remaining -= 1
+                if self.portal_enemies_remaining <= 0:
+                    self._complete_portal()
         # Check if treasure goblin despawned (lifetime expired)
         if (self.treasure_goblin is not None
                 and not self.treasure_goblin.alive):
             self.treasure_goblin = None
-        self.enemies = alive_enemies
+        self.enemies = alive_enemies + spawned
+
+        # World objects created by player effects (bombs, trails, allies, sparks)
+        for obj in self.player.take_outbox():
+            self._add_world_object(obj)
+
+        # Consumable drops: expire, pick up into the hotbar
+        reach = self.player.radius + self.player.pickup_radius
+        for cdrop in self.consumable_drops:
+            cdrop.lifetime -= dt
+            if math.hypot(cdrop.x - self.player.x, cdrop.y - self.player.y) < reach:
+                if self.player.add_consumable(cdrop.consumable_id):
+                    cdrop.lifetime = 0
+        self.consumable_drops = [c for c in self.consumable_drops if c.lifetime > 0]
 
         # Pick up item drops
         for drop in self.item_drops:
             if drop.picked_up or drop.declined:
                 continue
             dist = math.hypot(drop.x - self.player.x, drop.y - self.player.y)
-            if dist < self.player.radius + 24:
-                existing = self.equipment.get(drop.item.slot)
-                if existing is None:
-                    # Empty slot — auto-equip and show item effects
-                    self.equipment.equip(drop.item)
+            if dist < reach:
+                free_slot = self.equipment.free_slot_for(drop.item)
+                if free_slot is not None:
+                    # Empty slot — auto-equip and show what it changed
+                    cmp = compare_item(self.player, drop.item, free_slot)
+                    self.equipment.equip(drop.item, free_slot)
                     drop.picked_up = True
-                    self._show_item_equipped_notification(drop.item)
+                    self._show_item_equipped_notification(drop.item, cmp)
                 else:
-                    # Slot occupied — show swap prompt
+                    # All compatible slots occupied — show swap prompt
                     self.pending_swap = drop
+                    self.swap_slot = self.equipment.slots_for(drop.item)[0]
                     break
         self.item_drops = [d for d in self.item_drops if not d.picked_up]
 
@@ -645,6 +766,11 @@ class GameView(arcade.View):
             if dist < 50:
                 self.merchant_open = True
                 self.merchant_selected = 0
+
+        # Offer a perk once no other overlay is open
+        if (self.pending_level_ups > 0 and self.pending_swap is None
+                and not self.merchant_open):
+            self._open_level_up()
 
         # Check death
         if self.player.health <= 0:
@@ -657,8 +783,115 @@ class GameView(arcade.View):
         if self.camera is not None:
             self.camera.position = (self.player.x, self.player.y)
 
-    def _try_drop_item(self, enemy: Enemy) -> None:
-        if random.random() > ITEM_DROP_CHANCE:
+    def _add_world_object(self, obj: object) -> None:
+        """Add an object produced by an enemy or a player effect to the world."""
+        if isinstance(obj, Projectile):
+            self.projectiles.append(obj)
+        elif isinstance(obj, Explosion):
+            # Explosions deal their damage once, when added
+            if obj.hurts_player and obj.covers(self.player.x, self.player.y, self.player.radius):
+                self.player.take_damage(obj.damage)
+            if obj.hurts_enemies:
+                for enemy in self.enemies:
+                    if (enemy.alive and not enemy.untargetable
+                            and obj.covers(enemy.x, enemy.y, enemy.radius)):
+                        enemy.take_damage(obj.damage)
+            self.fx.append(obj)
+        elif isinstance(obj, GroundPatch):
+            self.ground_patches.append(obj)
+        elif isinstance(obj, Beam):
+            self.fx.append(obj)
+        elif isinstance(obj, Enemy) and obj.ally:
+            self.allies.append(obj)
+
+    def _update_allies(self, dt: float) -> None:
+        """Allies chase the nearest hostile enemy (or follow the player) and hit it."""
+        for ally in self.allies:
+            targets = [e for e in self.enemies if e.alive and not e.untargetable]
+            target = min(
+                targets, key=lambda e: math.hypot(e.x - ally.x, e.y - ally.y), default=None
+            )
+            if target is None or math.hypot(target.x - ally.x, target.y - ally.y) > 600:
+                ally.update(dt, self.player.x, self.player.y)
+                continue
+            ally.update(dt, target.x, target.y)
+            if ally.can_melee(target.x, target.y, target.radius):
+                target.take_damage(ally.damage)
+        self.allies = [a for a in self.allies if a.alive]
+
+    def _resolve_sword_hits(self) -> None:
+        """Apply the current sword swing to enemies (shields, reflect, on_hit effects)."""
+        attack = self.player.attack
+        if attack is None or not attack.alive:
+            return
+        for enemy in self.enemies:
+            if not enemy.alive or enemy.untargetable:
+                continue
+            if not attack.hits_enemy(enemy):
+                continue
+            if enemy.blocks_attack_from(self.player.x, self.player.y):
+                enemy.block_flash = 0.15
+                continue
+            damage = self.player.modify_hit_damage(enemy, attack.damage, self.enemies)
+            enemy.take_damage(damage)
+            self.player.on_hit(enemy, damage, self.enemies)
+            if enemy.reflect_pct > 0:
+                # Reflected damage must not hand out invincibility frames
+                self.player.take_damage(damage * enemy.reflect_pct,
+                                        grant_invincibility=False)
+
+    def _update_area_effects(self, dt: float) -> None:
+        for fx in self.fx:
+            fx.update(dt)
+        self.fx = [fx for fx in self.fx if fx.alive]
+
+        for patch in self.ground_patches:
+            patch.update(dt)
+        self.ground_patches = [p for p in self.ground_patches if p.alive]
+
+        # Patches that hurt enemies burn them continuously
+        for patch in self.ground_patches:
+            if not patch.hurts_enemies:
+                continue
+            for enemy in self.enemies:
+                if (enemy.alive and not enemy.untargetable
+                        and patch.covers(enemy.x, enemy.y, enemy.radius * 0.5)):
+                    enemy.take_damage(patch.dps * dt)
+
+        # Patches that hurt the player tick like biome hazards
+        touching = [p for p in self.ground_patches if p.hurts_player
+                    and p.covers(self.player.x, self.player.y, self.player.radius * 0.5)]
+        if touching:
+            self.patch_damage_timer -= dt
+            if self.patch_damage_timer <= 0:
+                dps = max(p.dps for p in touching)
+                self.player.take_hazard_damage(dps * HAZARD_DAMAGE_TICK)
+                self.patch_damage_timer = HAZARD_DAMAGE_TICK
+        else:
+            self.patch_damage_timer = 0.0
+
+    def _try_drop_consumable(self, enemy: Enemy) -> None:
+        chance = CONSUMABLE_DROP_CHANCE * (1 + self.player.stat("consumable_find"))
+        if random.random() < chance:
+            self.consumable_drops.append(
+                _ConsumableDrop(enemy.x, enemy.y, roll_consumable())
+            )
+
+    def _equipped_template_ids(self) -> set:
+        return {item.template_id for _, item in self.equipment.equipped_items()}
+
+    def _drop_unique(self, x: float, y: float, chance: float) -> bool:
+        """With *chance*, drop a unique item not already equipped.  Returns True if dropped."""
+        if random.random() >= chance:
+            return False
+        tid = roll_unique(self._equipped_template_ids())
+        if tid is None:
+            return False
+        self.item_drops.append(_ItemDrop(x + 30, y, Item(template_id=tid, rarity="legendary")))
+        return True
+
+    def _try_drop_item(self, enemy: Enemy, guaranteed: bool = False) -> None:
+        if not guaranteed and random.random() > ITEM_DROP_CHANCE:
             return
 
         # Prefer set items matching the enemy type; fall back to any non-sword
@@ -669,10 +902,7 @@ class GameView(arcade.View):
         candidates = [tid for tid in set_candidates if tid not in equipped_tids]
         if not candidates:
             # Fall back to generic items
-            candidates = [
-                tid for tid, tmpl in ITEM_TEMPLATES.items()
-                if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
-            ]
+            candidates = droppable_template_ids(equipped_tids)
         if not candidates:
             return
 
@@ -734,10 +964,7 @@ class GameView(arcade.View):
             equipped_tids = {
                 item.template_id for _, item in self.equipment.equipped_items()
             }
-            candidates = [
-                tid for tid, tmpl in ITEM_TEMPLATES.items()
-                if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
-            ]
+            candidates = droppable_template_ids(equipped_tids)
             diff = difficulty_at(lm.x, lm.y)
             for i in range(min(num_drops, len(candidates))):
                 tid = random.choice(candidates)
@@ -782,10 +1009,7 @@ class GameView(arcade.View):
         equipped_tids = {
             item.template_id for _, item in self.equipment.equipped_items()
         }
-        candidates = [
-            tid for tid, tmpl in ITEM_TEMPLATES.items()
-            if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
-        ]
+        candidates = droppable_template_ids(equipped_tids)
         if candidates:
             tid = random.choice(candidates)
             diff = difficulty_at(den.x, den.y)
@@ -796,31 +1020,23 @@ class GameView(arcade.View):
                 enchantment=roll_enchantment(),
             )
             self.item_drops.append(_ItemDrop(den.x, den.y, item))
+        got_unique = self._drop_unique(den.x, den.y, UNIQUE_DROP_CHANCE_DEN)
         # Bonus XP
         bonus = int(50 * max(1, math.hypot(den.x, den.y) / 1000))
-        self.player.xp += bonus
-        self.total_xp_earned += bonus
-        self._show_notification(f"Den cleared! +{bonus} XP")
+        self._gain_xp(bonus)
+        suffix = " A unique item dropped!" if got_unique else ""
+        self._show_notification(f"Den cleared! +{bonus} XP.{suffix}")
 
     def _show_notification(self, text: str) -> None:
         self.notification_text = text
         self.notification_timer = 3.0
 
-    def _show_item_equipped_notification(self, item: Item) -> None:
-        """Show notification when an item is auto-equipped to an empty slot."""
-        stat_parts = []
-        for stat_name, base_val in item.template.base_stats.items():
-            val = item.stat(stat_name)
-            stat_parts.append(f"+{val:.0f} {stat_name}")
-        extras = []
-        if item.enchantment:
-            edef = ENCHANTMENT_DEFS[item.enchantment]
-            extras.append(edef.name)
-        if item.cursed and item.curse_penalty:
-            extras.append(f"CURSED: {item.curse_penalty.description}")
-        text = f"Equipped {item.display_name}: {', '.join(stat_parts)}"
+    def _show_item_equipped_notification(self, item: Item, cmp) -> None:
+        """Notification when an item is auto-equipped into an empty slot."""
+        text = f"Equipped {item.display_name}: {cmp.summary()}"
+        extras = [line.strip("[]") for line in cmp.gained + cmp.drawbacks_added]
         if extras:
-            text += f" ({', '.join(extras)})"
+            text += f"  ({'; '.join(extras)})"
         self._show_notification(text)
 
     # ------------------------------------------------------------------
@@ -861,10 +1077,7 @@ class GameView(arcade.View):
         equipped_tids = {
             item.template_id for _, item in self.equipment.equipped_items()
         }
-        candidates = [
-            tid for tid, tmpl in ITEM_TEMPLATES.items()
-            if tmpl.slot != SLOT_SWORD
-        ]
+        candidates = droppable_template_ids()
         for i in range(TREASURE_GOBLIN_DROP_COUNT):
             tid = random.choice(candidates)
             item = Item(
@@ -887,10 +1100,7 @@ class GameView(arcade.View):
         my = self.player.y + math.sin(angle) * dist
         diff = difficulty_at(mx, my)
         items = []
-        candidates = [
-            tid for tid, tmpl in ITEM_TEMPLATES.items()
-            if tmpl.slot != SLOT_SWORD
-        ]
+        candidates = droppable_template_ids()
         for _ in range(MERCHANT_ITEM_COUNT):
             tid = random.choice(candidates)
             item = Item(
@@ -1014,10 +1224,7 @@ class GameView(arcade.View):
         equipped_tids = {
             item.template_id for _, item in self.equipment.equipped_items()
         }
-        candidates = [
-            tid for tid, tmpl in ITEM_TEMPLATES.items()
-            if tmpl.slot != SLOT_SWORD and tid not in equipped_tids
-        ]
+        candidates = droppable_template_ids(equipped_tids)
         if candidates:
             tid = random.choice(candidates)
             diff = difficulty_at(portal.x, portal.y)
@@ -1028,10 +1235,11 @@ class GameView(arcade.View):
                 enchantment=roll_enchantment(),
             )
             self.item_drops.append(_ItemDrop(portal.x, portal.y, item))
+        got_unique = self._drop_unique(portal.x, portal.y, UNIQUE_DROP_CHANCE_PORTAL)
         bonus = int(80 * max(1, math.hypot(portal.x, portal.y) / 1000))
-        self.player.xp += bonus
-        self.total_xp_earned += bonus
-        self._show_notification(f"Portal cleared! +{bonus} XP + rare loot!")
+        self._gain_xp(bonus)
+        suffix = " A unique item dropped!" if got_unique else ""
+        self._show_notification(f"Portal cleared! +{bonus} XP + rare loot!{suffix}")
 
     # ------------------------------------------------------------------
     # Draw
@@ -1050,6 +1258,10 @@ class GameView(arcade.View):
         # Hazard zones
         self._draw_hazards()
 
+        # Lingering ground patches (e.g. magma trails)
+        for patch in self.ground_patches:
+            patch.draw()
+
         # Landmarks
         self._draw_landmarks()
 
@@ -1061,9 +1273,12 @@ class GameView(arcade.View):
         if self.portal is not None:
             self.portal.draw()
 
-        # Item drops
+        # Item and consumable drops
+        signature = self._equipment_signature()
         for drop in self.item_drops:
-            drop.draw()
+            drop.draw(self._drop_verdict(drop, signature))
+        for cdrop in self.consumable_drops:
+            cdrop.draw()
 
         # Enemies
         for enemy in self.enemies:
@@ -1077,6 +1292,14 @@ class GameView(arcade.View):
         # Projectiles
         for proj in self.projectiles:
             proj.draw()
+
+        # Allies
+        for ally in self.allies:
+            ally.draw()
+
+        # Explosions, beams
+        for fx in self.fx:
+            fx.draw()
 
         # Player
         self.player.draw()
@@ -1128,6 +1351,9 @@ class GameView(arcade.View):
 
         if self.pending_swap is not None:
             self._draw_swap_prompt()
+
+        if self.perk_choices:
+            self._draw_level_up()
 
         if self.merchant_open:
             self._draw_merchant_ui()
@@ -1262,6 +1488,7 @@ class GameView(arcade.View):
     def _draw_hud(self) -> None:
         """Heads-up display in screen space."""
         pad = 15
+        self._draw_hud_panels(pad)
 
         # Health bar
         bar_w = 200
@@ -1281,13 +1508,20 @@ class GameView(arcade.View):
             12,
         )
 
-        # XP
+        # XP and level (bar = progress to next level)
         arcade.draw_text(
             f"XP: {self.player.xp}",
             bx,
             by - 24,
             arcade.color.YELLOW,
             14,
+        )
+        lvl_ratio = self.player.level_xp / self.player.xp_to_next_level
+        arcade.draw_text(f"Lv {self.player.level}", bx + bar_w, by - 24, (140, 220, 255), 14,
+                         anchor_x="right")
+        arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by - 31, by - 27, (50, 50, 70))
+        arcade.draw_lrbt_rectangle_filled(
+            bx, bx + bar_w * lvl_ratio, by - 31, by - 27, (140, 220, 255)
         )
 
         # Kills
@@ -1311,13 +1545,23 @@ class GameView(arcade.View):
 
         # Biome name
         current_biome = biome_at(self.player.x, self.player.y)
+        # Grid colors are very dark; brighten them so the name is readable
+        biome_color = tuple(min(255, int(c * 2.2) + 40) for c in current_biome.grid_color)
         arcade.draw_text(
             current_biome.name,
             bx,
             by - 92,
-            current_biome.grid_color,
+            biome_color,
             13,
         )
+
+        # Perks taken this run
+        py = by - 122
+        for perk_id, stacks in self.player.perks.items():
+            pdef = PERK_DEFS[perk_id]
+            label = pdef.name if stacks == 1 else f"{pdef.name} x{stacks}"
+            arcade.draw_text(label, bx, py, pdef.color, 11)
+            py -= 16
 
         # Equipment summary (right side)
         ey = SCREEN_HEIGHT - pad
@@ -1329,43 +1573,42 @@ class GameView(arcade.View):
             else:
                 item = self.equipment.get(slot)
                 if item:
-                    # Use rarity color
+                    # Short form; full details live in the inventory (TAB)
                     color = item.rarity_color
-                    label = f"{slot.capitalize()}: {item.display_name} Lv{item.level}"
-                    # Append enchantment/curse markers
-                    extras = []
-                    if item.enchantment:
-                        extras.append(f"[{ENCHANTMENT_DEFS[item.enchantment].name}]")
+                    name = item.name if len(item.name) <= 22 else item.name[:20] + "..."
+                    label = f"{slot_label(slot)}: {name} Lv{item.level}"
                     if item.cursed:
-                        extras.append("[Cursed]")
-                    if extras:
-                        label += " " + " ".join(extras)
+                        label += " (cursed)"
                 else:
                     color = (100, 100, 100)
-                    label = f"{slot.capitalize()}: ---"
+                    label = f"{slot_label(slot)}: ---"
             ey -= 22
             arcade.draw_text(label, SCREEN_WIDTH - 300, ey, color, 12)
 
-        # Set bonuses
-        active_sets = self.equipment.active_set_bonuses()
+        # Set bonuses: every tier, lit up once unlocked
         set_counts = self.equipment.set_piece_counts()
         if set_counts:
             ey -= 10
             for sid, count in set_counts.items():
-                if sid in ITEM_SETS:
-                    sdef = ITEM_SETS[sid]
-                    active = sid in active_sets
-                    sc = sdef.color if active else (100, 100, 100)
-                    status = "ACTIVE" if active else f"{count}/{sdef.pieces_required}"
-                    label = f"{sdef.name} ({status})"
-                    ey -= 18
-                    arcade.draw_text(label, SCREEN_WIDTH - 300, ey, sc, 11)
-                    if active:
-                        ey -= 14
-                        arcade.draw_text(
-                            f"  {sdef.bonus_description}",
-                            SCREEN_WIDTH - 300, ey, (140, 200, 140), 10
-                        )
+                if sid not in ITEM_SETS:
+                    continue
+                sdef = ITEM_SETS[sid]
+                any_active = bool(sdef.active_tiers(count))
+                sc = sdef.color if any_active else (100, 100, 100)
+                ey -= 18
+                arcade.draw_text(
+                    f"{sdef.name} ({count}/{sdef.max_pieces})", SCREEN_WIDTH - 300, ey, sc, 11
+                )
+                for tier in sdef.tiers:
+                    active = count >= tier.pieces
+                    ey -= 14
+                    arcade.draw_text(
+                        f"  ({tier.pieces}) {tier.description}", SCREEN_WIDTH - 300, ey,
+                        (140, 200, 140) if active else (90, 90, 90), 10
+                    )
+
+        self._draw_hotbar()
+        self._draw_buffs()
 
         # TAB hint
         arcade.draw_text(
@@ -1376,112 +1619,119 @@ class GameView(arcade.View):
             13,
         )
 
-    def _draw_upgrade_menu(self) -> None:
-        """Draw the upgrade overlay."""
-        # Semi-transparent background
+    def _draw_hud_panels(self, pad: float) -> None:
+        """Translucent backings behind the left stats and right equipment list."""
+        backing = (10, 10, 18, 150)
+        left_bottom = SCREEN_HEIGHT - pad - 18 - 122 - 16 * len(self.player.perks) - 4
         arcade.draw_lrbt_rectangle_filled(
-            100,
-            SCREEN_WIDTH - 100,
-            80,
-            SCREEN_HEIGHT - 80,
-            (20, 20, 30, 210),
+            pad - 8, pad + 212, left_bottom, SCREEN_HEIGHT - pad + 8, backing
+        )
+        set_counts = self.equipment.set_piece_counts()
+        sets_h = sum(18 + 14 * len(ITEM_SETS[sid].tiers) for sid in set_counts if sid in ITEM_SETS)
+        right_h = 22 * len(EQUIPMENT_SLOTS) + (10 + sets_h if set_counts else 0) + 14
+        arcade.draw_lrbt_rectangle_filled(
+            SCREEN_WIDTH - 310, SCREEN_WIDTH - pad + 8,
+            SCREEN_HEIGHT - pad - right_h, SCREEN_HEIGHT - pad + 8, backing,
         )
 
+    def _equipment_signature(self) -> tuple:
+        """Changes whenever anything that affects item comparisons changes."""
+        return tuple(
+            (slot, id(it), it.level, it.rarity, it.enchantment, it.cursed)
+            for slot, it in self.equipment.equipped_items()
+        ) + tuple(sorted(self.player.perks.items()))
+
+    def _drop_verdict(self, drop: "_ItemDrop", signature: tuple) -> str:
+        """Upgrade/downgrade verdict for a ground item, cached per equipment state."""
+        if drop.verdict_signature != signature:
+            drop.verdict = best_comparison(self.player, drop.item).verdict
+            drop.verdict_signature = signature
+        return drop.verdict
+
+    def _draw_hotbar(self) -> None:
+        """Consumable slots at the bottom center, bound to keys 1-3."""
+        size, gap = 56, 10
+        n = len(self.player.hotbar)
+        left = SCREEN_WIDTH / 2 - (n * size + (n - 1) * gap) / 2
+        bottom = 16
+        for i, slot in enumerate(self.player.hotbar):
+            x = left + i * (size + gap)
+            arcade.draw_lrbt_rectangle_filled(x, x + size, bottom, bottom + size, (20, 20, 30, 200))
+            arcade.draw_lrbt_rectangle_outline(x, x + size, bottom, bottom + size, (110, 110, 130), 2)
+            arcade.draw_text(str(i + 1), x + 4, bottom + size - 14, (150, 150, 150), 10)
+            if slot is None:
+                continue
+            cdef = CONSUMABLE_DEFS[slot[0]]
+            cx, cy = x + size / 2, bottom + size / 2
+            tex = get_sprite(cdef.sprite_name)
+            if tex is not None:
+                arcade.draw_texture_rect(tex, arcade.XYWH(cx, cy, 40, 40))
+            else:
+                arcade.draw_circle_filled(cx, cy, 14, cdef.color)
+            arcade.draw_text(f"x{slot[1]}", x + size - 4, bottom + 4, arcade.color.WHITE, 11,
+                             anchor_x="right")
+
+    def _draw_buffs(self) -> None:
+        """Active buffs with remaining time, above the hotbar."""
+        y = 16 + 56 + 12
+        for i, buff in enumerate(self.player.buffs.values()):
+            arcade.draw_text(
+                f"{buff.defn.name} {buff.remaining:.0f}s",
+                SCREEN_WIDTH / 2, y + i * 18, buff.defn.color, 12, anchor_x="center",
+            )
+
+    def _draw_level_up(self) -> None:
+        """Pick-one-of-three perk cards."""
+        arcade.draw_lrbt_rectangle_filled(0, SCREEN_WIDTH, 0, SCREEN_HEIGHT, (10, 10, 20, 170))
         cx = SCREEN_WIDTH / 2
-        top = SCREEN_HEIGHT - 120
+        rects = self._perk_card_rects()
+        top = rects[0][3]
+        arcade.draw_text(
+            f"LEVEL UP!  Level {self.player.level - self.pending_level_ups + 1}",
+            cx, top + 70, arcade.color.YELLOW, 30, anchor_x="center", bold=True,
+        )
+        sub = "Choose a perk"
+        if self.pending_level_ups > 1:
+            sub += f"  ({self.pending_level_ups - 1} more after this)"
+        arcade.draw_text(sub, cx, top + 35, (200, 200, 200), 16, anchor_x="center")
 
-        if self.sword_submenu_open:
-            self._draw_sword_submenu(cx, top)
+        for i, (perk_id, (left, right, bottom, top_)) in enumerate(zip(self.perk_choices, rects)):
+            pdef = PERK_DEFS[perk_id]
+            selected = i == self.perk_selected
+            owned = self.player.perks.get(perk_id, 0)
+            arcade.draw_lrbt_rectangle_filled(left, right, bottom, top_, (25, 25, 40, 240))
+            arcade.draw_lrbt_rectangle_outline(
+                left, right, bottom, top_,
+                arcade.color.YELLOW if selected else pdef.color, 4 if selected else 2,
+            )
+            mid = (left + right) / 2
+            arcade.draw_text(f"[{i + 1}]", left + 12, top_ - 28, (150, 150, 150), 13)
+            arcade.draw_text(pdef.name, mid, top_ - 70, pdef.color, 20,
+                             anchor_x="center", bold=True)
+            arcade.draw_text(
+                pdef.description, mid, top_ - 110, (220, 220, 220), 13,
+                anchor_x="center", multiline=True, width=int(right - left - 40), align="center",
+            )
+            if pdef.max_stacks > 1:
+                arcade.draw_text(
+                    f"Stacks: {owned} -> {owned + 1} / {pdef.max_stacks}",
+                    mid, bottom + 20, (150, 150, 170), 12, anchor_x="center",
+                )
+
+        arcade.draw_text(
+            "[1-3] or click to pick     [A/D] + [ENTER] to choose",
+            cx, rects[0][2] - 40, (130, 130, 130), 14, anchor_x="center",
+        )
+
+    def _draw_upgrade_menu(self) -> None:
+        """Inventory screen, or the sword upgrade sub-menu."""
+        if not self.sword_submenu_open:
+            draw_inventory(self.player, self.upgrade_selected)
             return
-
-        arcade.draw_text(
-            "UPGRADE EQUIPMENT",
-            cx,
-            top,
-            arcade.color.YELLOW,
-            28,
-            anchor_x="center",
+        arcade.draw_lrbt_rectangle_filled(
+            100, SCREEN_WIDTH - 100, 80, SCREEN_HEIGHT - 80, (20, 20, 30, 230),
         )
-        arcade.draw_text(
-            f"Available XP: {self.player.xp}",
-            cx,
-            top - 35,
-            arcade.color.WHITE,
-            18,
-            anchor_x="center",
-        )
-
-        # Index 0: Sword entry
-        y = top - 90
-        selected = self.upgrade_selected == 0
-        color = arcade.color.YELLOW if selected else arcade.color.WHITE
-        su = self.sword_upgrades
-        arcade.draw_text("Sword", 200, y, color, 20)
-        stat_parts = [
-            f"dmg:{su.stat_value('damage'):.0f}",
-            f"rng:{su.stat_value('range'):.0f}",
-            f"arc:{su.stat_value('arc'):.0f}",
-        ]
-        arcade.draw_text("  ".join(stat_parts), 200, y - 22, (160, 160, 160), 14)
-        hint = "[ENTER] Open" if selected else ""
-        arcade.draw_text(hint, SCREEN_WIDTH - 300, y, (80, 220, 80), 16)
-
-        # Non-sword equipment items
-        items = self._upgradable_items()
-        for i, (slot, item) in enumerate(items):
-            row_idx = i + 1
-            y = top - 90 - row_idx * 70
-            selected = row_idx == self.upgrade_selected
-            color = arcade.color.YELLOW if selected else item.rarity_color
-            cost = item.upgrade_cost()
-            can_afford = self.player.xp >= cost
-
-            # Name with rarity and markers
-            name_label = f"{item.display_name} (Lv {item.level})"
-            arcade.draw_text(name_label, 200, y, color, 20)
-
-            # Rarity label
-            rarity_label = f"[{item.rarity_def.name}]"
-            extras = []
-            if item.enchantment:
-                edef = ENCHANTMENT_DEFS[item.enchantment]
-                extras.append(f"[{edef.name}: {edef.description}]")
-            if item.cursed and item.curse_penalty:
-                extras.append(f"[Curse: {item.curse_penalty.description}]")
-            info_text = f"{rarity_label}  " + "  ".join(extras)
-
-            stat_parts = []
-            for stat_name in item.template.base_stats:
-                val = item.stat(stat_name)
-                stat_parts.append(f"{stat_name}: {val:.0f}")
-            arcade.draw_text(
-                "  ".join(stat_parts) + "    " + info_text,
-                200,
-                y - 22,
-                (160, 160, 160),
-                12,
-            )
-
-            cost_color = (80, 220, 80) if can_afford else (180, 60, 60)
-            cost_text = f"Upgrade: {cost} XP"
-            if selected:
-                cost_text += "  [ENTER]"
-            arcade.draw_text(
-                cost_text,
-                SCREEN_WIDTH - 300,
-                y,
-                cost_color,
-                16,
-            )
-
-        arcade.draw_text(
-            "[TAB] Close",
-            cx,
-            100,
-            (120, 120, 120),
-            14,
-            anchor_x="center",
-        )
+        self._draw_sword_submenu(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 120)
 
     def _draw_sword_submenu(self, cx: float, top: float) -> None:
         """Draw the sword upgrade sub-menu."""
@@ -1581,116 +1831,10 @@ class GameView(arcade.View):
         )
 
     def _draw_swap_prompt(self) -> None:
-        """Draw the item swap confirmation prompt showing both items' effects."""
         drop = self.pending_swap
-        existing = self.equipment.get(drop.item.slot)
-        new_item = drop.item
-
-        # Overlay (taller to fit both items' details)
-        arcade.draw_lrbt_rectangle_filled(
-            120,
-            SCREEN_WIDTH - 120,
-            SCREEN_HEIGHT / 2 - 130,
-            SCREEN_HEIGHT / 2 + 130,
-            (20, 20, 30, 230),
-        )
-
-        cx = SCREEN_WIDTH / 2
-        cy = SCREEN_HEIGHT / 2
-
-        arcade.draw_text(
-            "SWAP ITEM?",
-            cx,
-            cy + 105,
-            arcade.color.YELLOW,
-            24,
-            anchor_x="center",
-        )
-
-        # Current item with effects
-        if existing:
-            cur_color = existing.rarity_color
-            current_text = f"Current: {existing.display_name} (Lv {existing.level}) [{existing.rarity_def.name}]"
-            # Current item stats
-            cur_stat_parts = []
-            for stat_name in existing.template.base_stats:
-                val = existing.stat(stat_name)
-                cur_stat_parts.append(f"+{val:.0f} {stat_name}")
-            cur_effects = []
-            if existing.enchantment:
-                edef = ENCHANTMENT_DEFS[existing.enchantment]
-                cur_effects.append(f"[{edef.name}: {edef.description}]")
-            if existing.cursed and existing.curse_penalty:
-                cur_effects.append(f"[Curse: {existing.curse_penalty.description}]")
-        else:
-            cur_color = (180, 180, 180)
-            current_text = "Current: ---"
-            cur_stat_parts = []
-            cur_effects = []
-
-        arcade.draw_text(
-            current_text, cx, cy + 65, cur_color, 15, anchor_x="center"
-        )
-        if cur_stat_parts:
-            cur_info = "  ".join(cur_stat_parts)
-            if cur_effects:
-                cur_info += "  " + " ".join(cur_effects)
-            arcade.draw_text(
-                cur_info, cx, cy + 45, (140, 140, 140), 12, anchor_x="center"
-            )
-
-        # New item with effects
-        new_color = new_item.rarity_color
-        new_text = f"Found: {new_item.display_name} (Lv {new_item.level}) [{new_item.rarity_def.name}]"
-        arcade.draw_text(
-            new_text, cx, cy + 15, new_color, 15, anchor_x="center"
-        )
-
-        # New item stats + effects
-        new_stat_parts = []
-        for stat_name in new_item.template.base_stats:
-            val = new_item.stat(stat_name)
-            new_stat_parts.append(f"+{val:.0f} {stat_name}")
-        new_effects = []
-        if new_item.enchantment:
-            edef = ENCHANTMENT_DEFS[new_item.enchantment]
-            new_effects.append(f"[{edef.name}: {edef.description}]")
-        if new_item.cursed and new_item.curse_penalty:
-            new_effects.append(f"[Curse: {new_item.curse_penalty.description}]")
-        new_info = "  ".join(new_stat_parts)
-        if new_effects:
-            new_info += "  " + " ".join(new_effects)
-        detail_color = (200, 60, 60) if new_item.cursed else (160, 160, 160)
-        arcade.draw_text(
-            new_info, cx, cy - 5, detail_color, 12, anchor_x="center"
-        )
-
-        # Stat comparison (difference)
-        if existing:
-            diff_parts = []
-            all_stats = set(list(new_item.template.base_stats.keys()) + list(existing.template.base_stats.keys()))
-            for stat_name in all_stats:
-                old_val = existing.stat(stat_name)
-                new_val = new_item.stat(stat_name)
-                diff_val = new_val - old_val
-                if diff_val != 0:
-                    sign = "+" if diff_val >= 0 else ""
-                    color_tag = "(80, 220, 80)" if diff_val > 0 else "(220, 80, 80)"
-                    diff_parts.append(f"{stat_name}: {sign}{diff_val:.0f}")
-            if diff_parts:
-                arcade.draw_text(
-                    "Change: " + "  ".join(diff_parts), cx, cy - 30,
-                    (180, 180, 100), 13, anchor_x="center"
-                )
-
-        arcade.draw_text(
-            "[Y] Swap    [N] Keep current",
-            cx,
-            cy - 110,
-            (120, 120, 120),
-            14,
-            anchor_x="center",
-        )
+        cmp = compare_item(self.player, drop.item, self.swap_slot)
+        can_switch = len(self.equipment.slots_for(drop.item)) > 1
+        draw_swap_prompt(cmp, can_switch, self._salvage_value(drop.item))
 
     def _draw_merchant_ui(self) -> None:
         """Draw the merchant purchase overlay."""
@@ -1734,7 +1878,7 @@ class GameView(arcade.View):
             can_afford = self.player.xp >= price
 
             # Item name
-            name_label = f"{item.display_name} [{item.rarity_def.name}]"
+            name_label = f"{item.display_name} [{item.rarity_label}]"
             arcade.draw_text(name_label, 200, y, color, 18)
 
             # Stats
@@ -1775,33 +1919,8 @@ class GameView(arcade.View):
 # ======================================================================
 
 
-_item_texture_cache: dict = {}
-
-
-def _get_item_texture(template_id: str) -> Optional[arcade.Texture]:
-    if template_id not in _item_texture_cache:
-        import os
-        # Try exact match first: "basic_helmet" -> "item_helmet"
-        # Then try stripping set prefix: "bone_helmet" -> "item_helmet"
-        base_name = template_id.removeprefix("basic_")
-        for prefix in ("bone_", "slime_", "shadow_", "hunter_"):
-            base_name = base_name.removeprefix(prefix)
-            # Only strip one prefix, then stop
-            if base_name != template_id.removeprefix("basic_"):
-                break
-        # Re-derive: strip known prefixes from template_id to get the slot-based name
-        slot_name = template_id
-        for prefix in ("basic_", "bone_", "slime_", "shadow_", "hunter_"):
-            if template_id.startswith(prefix):
-                slot_name = template_id[len(prefix):]
-                break
-        sprite_name = "item_" + slot_name
-        path = os.path.join(SPRITE_DIR, f"{sprite_name}.png")
-        if os.path.exists(path):
-            _item_texture_cache[template_id] = arcade.load_texture(path)
-        else:
-            _item_texture_cache[template_id] = None
-    return _item_texture_cache[template_id]
+# Keys 1-3 use the matching hotbar slot
+_HOTBAR_KEYS = [keys.KEY_1, keys.KEY_2, keys.KEY_3]
 
 
 class _ItemDrop:
@@ -1811,9 +1930,12 @@ class _ItemDrop:
         self.item = item
         self.picked_up = False
         self.declined = False
-        self.texture = _get_item_texture(item.template_id)
+        self.texture = item_sprite(item.slot)
+        # Cached comparison verdict (see GameView._drop_verdict)
+        self.verdict = ""
+        self.verdict_signature: Optional[tuple] = None
 
-    def draw(self) -> None:
+    def draw(self, verdict: str = "") -> None:
         # Rarity-colored outline ring
         rcolor = self.item.rarity_color
         arcade.draw_circle_outline(self.x, self.y, 28, rcolor, 3)
@@ -1829,6 +1951,32 @@ class _ItemDrop:
         # Cursed indicator (red inner glow)
         if self.item.cursed:
             arcade.draw_circle_filled(self.x, self.y, 12, (200, 40, 40, 80))
+
+        # Better / worse than what is equipped
+        if verdict:
+            draw_drop_indicator(self.x, self.y + 40, verdict)
+
+
+class _ConsumableDrop:
+    """A potion or bomb on the ground; vanishes after a while."""
+
+    def __init__(self, x: float, y: float, consumable_id: str) -> None:
+        self.x = x
+        self.y = y
+        self.consumable_id = consumable_id
+        self.lifetime = CONSUMABLE_DROP_LIFETIME
+        self.texture = get_sprite(CONSUMABLE_DEFS[consumable_id].sprite_name)
+
+    def draw(self) -> None:
+        # Blink during the last 5 seconds
+        if self.lifetime < 5 and int(self.lifetime * 6) % 2 == 0:
+            return
+        color = CONSUMABLE_DEFS[self.consumable_id].color
+        arcade.draw_circle_filled(self.x, self.y, 18, (*color, 50))
+        if self.texture is not None:
+            arcade.draw_texture_rect(self.texture, arcade.XYWH(self.x, self.y, 32, 32))
+        else:
+            arcade.draw_circle_filled(self.x, self.y, 10, color)
 
 
 # ======================================================================
