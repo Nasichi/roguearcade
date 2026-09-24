@@ -33,8 +33,6 @@ class AffixDef:
     cooldown_mult: float = 1.0
     # Heals this fraction of the damage it deals to the player
     lifesteal_pct: float = 0.0
-    # Reflects this fraction of sword damage back to the player
-    reflect_pct: float = 0.0
     # Slows the player while inside the radius
     aura_radius: float = 0.0
     aura_player_speed_mult: float = 1.0
@@ -50,7 +48,6 @@ AFFIX_DEFS: Dict[str, AffixDef] = {
         "Frost Aura", (140, 210, 255), aura_radius=170, aura_player_speed_mult=0.6,
     ),
     "splitting": AffixDef("Splitting", (120, 220, 120), split_count=2),
-    "reflective": AffixDef("Reflective", (230, 230, 255), reflect_pct=0.25),
 }
 
 

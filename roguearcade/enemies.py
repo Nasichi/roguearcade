@@ -472,10 +472,6 @@ class Enemy:
         self.xp_reward *= ELITE_XP_MULT
         self.radius *= ELITE_SIZE_MULT
 
-    @property
-    def reflect_pct(self) -> float:
-        return sum(a.reflect_pct for a in self.affixes)
-
     def on_damaged_player(self, damage: float) -> None:
         """Called after this enemy (or its projectile) hurt the player."""
         heal = damage * sum(a.lifesteal_pct for a in self.affixes)

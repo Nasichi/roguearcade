@@ -302,10 +302,7 @@ class Player:
             arc_degrees=swing.arc,
         )
 
-    def take_damage(
-        self, raw_damage: float, attacker: Optional["Enemy"] = None,
-        grant_invincibility: bool = True,
-    ) -> float:
+    def take_damage(self, raw_damage: float, attacker: Optional["Enemy"] = None) -> float:
         """Apply damage reduced by armor and scaled by damage_taken effects.
 
         *attacker* is the enemy that dealt the hit (None for projectiles and
@@ -319,8 +316,7 @@ class Player:
             return 0  # fully negated (e.g. invulnerability buff)
         self.health -= reduced
         audio.play("player_hurt")
-        if grant_invincibility:
-            self.invincible_timer = self.invincible_duration
+        self.invincible_timer = self.invincible_duration
         trigger(self.active_effects(), "on_damaged", DamagedEvent(self, attacker, reduced))
         return reduced
 

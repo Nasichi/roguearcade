@@ -996,7 +996,7 @@ class GameView(arcade.View):
         self.allies = [a for a in self.allies if a.alive]
 
     def _resolve_sword_hits(self) -> None:
-        """Apply the current sword swing to enemies (shields, reflect, on_hit effects)."""
+        """Apply the current sword swing to enemies (shields, on_hit effects)."""
         attack = self.player.attack
         if attack is None or not attack.alive:
             return
@@ -1013,10 +1013,6 @@ class GameView(arcade.View):
             enemy.take_damage(damage)
             audio.play("crit" if hit.crit else "hit", 0.7)
             self.player.on_hit(enemy, damage, self.enemies)
-            if enemy.reflect_pct > 0:
-                # Reflected damage must not hand out invincibility frames
-                self.player.take_damage(damage * enemy.reflect_pct,
-                                        grant_invincibility=False)
 
     def _resolve_player_shot(self, proj: Projectile) -> None:
         """A player projectile hits enemies: shields block it, it may pierce or explode."""
