@@ -80,6 +80,8 @@ class EnemyTemplate:
     turn_rate: float = 0.0  # degrees/sec the enemy can turn (0 = instant)
     # Leaves damaging ground patches while moving
     trail: Optional[TrailDef] = None
+    # Biome boss: never spawns naturally, never despawns, immune to knockback
+    boss: bool = False
 
 
 ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {

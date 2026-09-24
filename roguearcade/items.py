@@ -12,8 +12,8 @@ drawback, cleansable at shrines; some curses lift after enough kills).
 drop from dens and portals.
 
 The sword has a separate upgrade system (:class:`SwordUpgrades`) where each
-stat (damage, range, arc) is levelled independently and skill effects
-(e.g. lifesteal) can be purchased.
+stat (damage, range, arc) is levelled independently and ranked skills from a
+small tree (e.g. Lifesteal -> Second Wind) are bought with XP.
 
 Every bonus or drawback (enchantments, set bonuses, curses, sword skills) is
 expressed as a list of :class:`~roguearcade.effects.Effect` entries, so new
@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
@@ -839,31 +839,92 @@ SWORD_STAT_DEFS: Dict[str, SwordStatDef] = {
 
 @dataclass
 class SwordSkillDef:
-    """Definition for a purchasable sword skill effect."""
+    """A persistent, ranked sword skill bought with XP.
+
+    Rank *r* applies ``Effect(effect_id, rank_params[r - 1])``; the description
+    is formatted with that rank's params.  A skill with ``requires`` can only be
+    bought once its parent skill has at least rank 1.
+    """
 
     name: str
     description: str
-    cost: int
-    effects: List[Effect] = field(default_factory=list)
+    effect_id: str
+    rank_params: List[Dict[str, float]]
+    base_cost: int
+    cost_mult: float = 3.0  # rank r costs base_cost * cost_mult ** (r - 1)
+    requires: Optional[str] = None
+
+    @property
+    def max_rank(self) -> int:
+        return len(self.rank_params)
+
+    def describe(self, rank: int) -> str:
+        return self.description.format(**self.rank_params[rank - 1])
+
+    def cost(self, rank: int) -> int:
+        """XP cost of buying *rank* (1-based)."""
+        return int(self.base_cost * self.cost_mult ** (rank - 1))
+
+    def effects_at(self, rank: int) -> List[Effect]:
+        """The skill's effects at *rank* (cached: effect state is keyed by params)."""
+        key = (self.name, rank)
+        if key not in _skill_effects_cache:
+            _skill_effects_cache[key] = [Effect(self.effect_id, self.rank_params[rank - 1])]
+        return _skill_effects_cache[key]
 
 
-# Add new sword skills here to extend the system
+_skill_effects_cache: Dict[Tuple[str, int], List[Effect]] = {}
+
+
+# Add new sword skills here to extend the system.  Branches: sustain
+# (Lifesteal -> Second Wind), offense (Critical Strike -> Executioner),
+# reach (Cleave -> Whirlwind), plus Knockback.
 SWORD_SKILL_DEFS: Dict[str, SwordSkillDef] = {
     "lifesteal": SwordSkillDef(
-        "Lifesteal",
-        "Heal 10% of damage dealt",
-        40,
-        [Effect("lifesteal", {"percent": 0.10})],
+        "Lifesteal", "Heal {percent:.0%} of damage dealt", "lifesteal",
+        [{"percent": 0.10}, {"percent": 0.13}, {"percent": 0.16}], base_cost=40,
+    ),
+    "second_wind": SwordSkillDef(
+        "Second Wind", "Kills heal {pct:.0%} of max HP", "heal_on_kill",
+        [{"pct": 0.01}, {"pct": 0.02}, {"pct": 0.03}], base_cost=300,
+        requires="lifesteal",
+    ),
+    "critical_strike": SwordSkillDef(
+        "Critical Strike", "{chance:.0%} chance to deal {mult:.0f}x damage", "crit",
+        [{"chance": 0.10, "mult": 2.0}, {"chance": 0.15, "mult": 2.0},
+         {"chance": 0.20, "mult": 2.0}], base_cost=200,
+    ),
+    "executioner": SwordSkillDef(
+        "Executioner", "+{bonus_pct:.0%} damage vs enemies under {threshold:.0%} HP",
+        "execute",
+        [{"threshold": 0.3, "bonus_pct": 0.30}, {"threshold": 0.3, "bonus_pct": 0.45},
+         {"threshold": 0.3, "bonus_pct": 0.60}], base_cost=400,
+        requires="critical_strike",
+    ),
+    "cleave": SwordSkillDef(
+        "Cleave", "Splash {pct:.0%} of hit damage within {radius:.0f} px",
+        "cleave",
+        [{"pct": 0.25, "radius": 90}, {"pct": 0.40, "radius": 90},
+         {"pct": 0.55, "radius": 90}], base_cost=250,
+    ),
+    "whirlwind": SwordSkillDef(
+        "Whirlwind", "Every {every:.0f}th swing sweeps a full circle", "whirlwind",
+        [{"every": 6}, {"every": 5}, {"every": 4}], base_cost=500,
+        requires="cleave",
+    ),
+    "knockback": SwordSkillDef(
+        "Knockback", "Hits push enemies {distance:.0f} px away (not bosses)", "knockback",
+        [{"distance": 40}, {"distance": 70}, {"distance": 100}], base_cost=150,
     ),
 }
 
 
 class SwordUpgrades:
-    """Tracks independent stat levels and purchased skills for the sword."""
+    """Tracks independent stat levels and skill ranks for the sword."""
 
     def __init__(self) -> None:
         self.stat_levels: Dict[str, int] = {name: 1 for name in SWORD_STAT_DEFS}
-        self.purchased_skills: Set[str] = set()
+        self.skill_ranks: Dict[str, int] = {}  # skill id -> rank (absent = 0)
 
     def stat_value(self, name: str) -> float:
         defn = SWORD_STAT_DEFS[name]
@@ -880,21 +941,38 @@ class SwordUpgrades:
     def upgrade_stat(self, name: str, levels: int = 1) -> None:
         self.stat_levels[name] = self.stat_levels.get(name, 1) + levels
 
-    def has_skill(self, skill_id: str) -> bool:
-        return skill_id in self.purchased_skills
+    # --- Skills ---
 
-    def purchase_skill(self, skill_id: str) -> None:
-        self.purchased_skills.add(skill_id)
+    def rank(self, skill_id: str) -> int:
+        return self.skill_ranks.get(skill_id, 0)
+
+    def is_maxed(self, skill_id: str) -> bool:
+        return self.rank(skill_id) >= SWORD_SKILL_DEFS[skill_id].max_rank
+
+    def is_locked(self, skill_id: str) -> bool:
+        """True while the skill's parent has not been bought yet."""
+        parent = SWORD_SKILL_DEFS[skill_id].requires
+        return parent is not None and self.rank(parent) < 1
+
+    def next_cost(self, skill_id: str) -> int:
+        return SWORD_SKILL_DEFS[skill_id].cost(self.rank(skill_id) + 1)
+
+    def can_buy(self, skill_id: str) -> bool:
+        return not self.is_locked(skill_id) and not self.is_maxed(skill_id)
+
+    def buy_rank(self, skill_id: str) -> None:
+        self.skill_ranks[skill_id] = self.rank(skill_id) + 1
 
     def active_effects(self) -> List[Effect]:
-        """Effects from all purchased skills."""
-        return [eff for sid in self.purchased_skills if sid in SWORD_SKILL_DEFS
-                for eff in SWORD_SKILL_DEFS[sid].effects]
+        """Effects from every skill at its current rank."""
+        return [eff for sid, rank in self.skill_ranks.items()
+                if sid in SWORD_SKILL_DEFS and rank > 0
+                for eff in SWORD_SKILL_DEFS[sid].effects_at(rank)]
 
     def to_dict(self) -> dict:
         return {
             "stat_levels": dict(self.stat_levels),
-            "skills": list(self.purchased_skills),
+            "skill_ranks": dict(self.skill_ranks),
         }
 
     @classmethod
@@ -902,5 +980,10 @@ class SwordUpgrades:
         obj = cls()
         for name in SWORD_STAT_DEFS:
             obj.stat_levels[name] = data.get("stat_levels", {}).get(name, 1)
-        obj.purchased_skills = set(data.get("skills", []))
+        ranks = data.get("skill_ranks")
+        if ranks is None:
+            # Old saves stored a list of bought (single-rank) skills
+            ranks = {sid: 1 for sid in data.get("skills", [])}
+        obj.skill_ranks = {sid: min(r, SWORD_SKILL_DEFS[sid].max_rank)
+                           for sid, r in ranks.items() if sid in SWORD_SKILL_DEFS}
         return obj

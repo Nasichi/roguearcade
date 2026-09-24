@@ -10,7 +10,8 @@ Each :class:`EffectDef` can:
   the effect's params are then ``{stat_name: value}``), and/or
 * react to game events through hooks: ``before_hit`` (may change
   ``event.damage``), ``on_hit``, ``on_damaged``, ``on_kill``, ``on_tick`` and
-  ``on_use`` (consumables) and ``on_cast`` (abilities, see ``abilities.py``).
+  ``on_use`` (consumables), ``on_cast`` (abilities, see ``abilities.py``) and
+  ``on_swing`` (may change a sword swing's ``arc`` / ``damage``).
   Every hook is called as ``hook(event, params)``.
 
 Hooks that create world objects (explosions, patches, allies, beams) hand
@@ -70,6 +71,14 @@ class KillEvent:
 
 
 @dataclass
+class SwingEvent:
+    """The player starts a sword swing; hooks may change *arc* (degrees) or *damage*."""
+    player: "Player"
+    arc: float
+    damage: float
+
+
+@dataclass
 class TickEvent:
     """Called once per frame."""
     player: "Player"
@@ -116,6 +125,7 @@ class EffectDef:
     on_tick: Optional[Hook] = None
     on_use: Optional[Hook] = None
     on_cast: Optional[Hook] = None
+    on_swing: Optional[Hook] = None
 
 
 @dataclass
@@ -205,6 +215,45 @@ def _chain(player: "Player", source: "Enemy", enemies: Iterable["Enemy"], chains
         player.emit(Beam(source.x, source.y, target.x, target.y))
         hit.add(id(target))
         source = target
+
+
+def _crit(event: HitEvent, params: Dict[str, Any]) -> None:
+    """Chance for a hit to deal ``mult`` times damage (marks ``event.crit``)."""
+    if random.random() < params["chance"]:
+        event.damage *= params["mult"]
+        event.crit = True
+
+
+def _heal_on_kill(event: KillEvent, params: Dict[str, Any]) -> None:
+    """Heal a fraction (``pct``) of max HP per kill."""
+    event.player.heal(event.player.max_health * params["pct"])
+
+
+def _cleave(event: HitEvent, params: Dict[str, Any]) -> None:
+    """Splash ``pct`` of the hit's damage to other enemies within ``radius`` of the target."""
+    target = event.enemy
+    for e in _targets(event.enemies):
+        if e is not target and math.hypot(e.x - target.x, e.y - target.y) < params["radius"]:
+            e.take_damage(event.damage * params["pct"])
+
+
+def _knockback(event: HitEvent, params: Dict[str, Any]) -> None:
+    """Push the hit enemy ``distance`` px away from the player (bosses don't budge)."""
+    enemy, p = event.enemy, event.player
+    if enemy.template.boss:
+        return
+    d = math.hypot(enemy.x - p.x, enemy.y - p.y) or 1.0
+    enemy.x += (enemy.x - p.x) / d * params["distance"]
+    enemy.y += (enemy.y - p.y) / d * params["distance"]
+
+
+def _whirlwind(event: SwingEvent, params: Dict[str, Any]) -> None:
+    """Every ``every``-th swing becomes a full circle."""
+    state = event.player.effect_state.setdefault(id(params), {"swings": 0})
+    state["swings"] += 1
+    if state["swings"] >= params["every"]:
+        state["swings"] = 0
+        event.arc = 360.0
 
 
 def _buff(event: Any, params: Dict[str, Any]) -> None:
@@ -393,6 +442,11 @@ EFFECT_DEFS: Dict[str, EffectDef] = {
     "buff_on_kill": EffectDef("Buff on Kill", on_kill=_buff),
     "raise_dead": EffectDef("Raise Dead", on_kill=_raise_dead),
     "ember_trail": EffectDef("Ember Trail", on_tick=_ember_trail),
+    "crit": EffectDef("Critical Strike", before_hit=_crit),
+    "heal_on_kill": EffectDef("Second Wind", on_kill=_heal_on_kill),
+    "cleave": EffectDef("Cleave", on_hit=_cleave),
+    "knockback": EffectDef("Knockback", on_hit=_knockback),
+    "whirlwind": EffectDef("Whirlwind", on_swing=_whirlwind),
     # Consumable effects (fire on use)
     "buff": EffectDef("Buff", on_use=_buff),
     "heal": EffectDef("Heal", on_use=_heal_pct),

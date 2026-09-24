@@ -87,7 +87,8 @@ class SwordAttack:
         sweep_start = self.angle - half_arc
         sweep_end = self.angle - half_arc + 2 * half_arc * self.progress
 
-        if _angle_between(enemy_angle, sweep_start, sweep_end):
+        full_circle = sweep_end - sweep_start >= 2 * math.pi - 1e-6  # e.g. Whirlwind
+        if full_circle or _angle_between(enemy_angle, sweep_start, sweep_end):
             self._hit_ids.add(id(enemy))
             return True
         return False

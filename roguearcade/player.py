@@ -44,6 +44,7 @@ from roguearcade.effects import (
     Effect,
     HitEvent,
     KillEvent,
+    SwingEvent,
     TickEvent,
     UseEvent,
     stat_add,
@@ -290,13 +291,15 @@ class Player:
 
         angle = math.atan2(target_y - self.y, target_x - self.x)
         audio.play("swing", 0.5)
+        swing = SwingEvent(self, arc=self.attack_arc, damage=self.attack_damage)
+        trigger(self.active_effects(), "on_swing", swing)
         self.attack = SwordAttack(
             cx=self.x,
             cy=self.y,
             angle=angle,
-            damage=self.attack_damage,
+            damage=swing.damage,
             reach=self.attack_range,
-            arc_degrees=self.attack_arc,
+            arc_degrees=swing.arc,
         )
 
     def take_damage(

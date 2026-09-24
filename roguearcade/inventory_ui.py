@@ -305,12 +305,15 @@ def _draw_sword_details(player: "Player", x: float, width: float,
     y -= 10
     _heading("Skills", x, y)
     y -= 22
-    for sid, sdef in SWORD_SKILL_DEFS.items():
-        owned = su.has_skill(sid)
-        _text(f"{sdef.name}{'' if owned else '  (not owned)'}", x, y,
-              GOOD if owned else TEXT_FAINT, 14)
+    owned = [(sid, sdef) for sid, sdef in SWORD_SKILL_DEFS.items() if su.rank(sid)]
+    if not owned:
+        _text("None yet — buy skills in the sword menu", x, y, TEXT_FAINT, 13)
+    for sid, sdef in owned:
+        rank = su.rank(sid)
+        _text(sdef.name, x, y, GOOD, 14)
+        _text(f"Rank {rank}/{sdef.max_rank}", x + 330, y, TEXT_DIM, 12, anchor_x="right")
         y -= 18
-        y -= _wrapped(sdef.description, x + 12, y + 14, width - 12, TEXT_DIM, 12) - 10
+        y -= _wrapped(sdef.describe(rank), x + 12, y + 14, width - 12, TEXT_DIM, 12) - 10
 
 
 def _draw_character(player: "Player", left: float, right: float,

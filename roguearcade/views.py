@@ -64,6 +64,7 @@ from roguearcade.ui_text import draw_text
 from roguearcade.abilities import ABILITY_DEFS
 from roguearcade.ability_ui import bar_width, draw_ability_bar
 from roguearcade.levelup_ui import draw_level_up
+from roguearcade.sword_ui import draw_sword_menu, menu_entries as sword_menu_entries
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
@@ -79,8 +80,6 @@ from roguearcade.items import (
     ITEM_SETS,
     Item,
     RARITY_DEFS,
-    SWORD_SKILL_DEFS,
-    SWORD_STAT_DEFS,
     SwordUpgrades,
     droppable_template_ids,
     roll_curse,
@@ -424,13 +423,8 @@ class GameView(arcade.View):
     # ------------------------------------------------------------------
 
     def _sword_submenu_entries(self):
-        """Return list of entries for the sword sub-menu.
-
-        Each entry is ('stat', stat_name) or ('skill', skill_id).
-        """
-        entries = [("stat", name) for name in SWORD_STAT_DEFS]
-        entries += [("skill", sid) for sid in SWORD_SKILL_DEFS]
-        return entries
+        """('stat', name) and ('skill', id) rows of the sword menu, in display order."""
+        return sword_menu_entries()
 
     def _handle_upgrade_input(self, key: int, modifiers: int = 0) -> None:
         # ENTER buys one level, SHIFT+ENTER buys BULK_UPGRADE_LEVELS
@@ -545,11 +539,11 @@ class GameView(arcade.View):
                 self.player.xp -= cost
                 su.upgrade_stat(entry_id, levels)
                 save_sword(su)
-        elif kind == "skill" and not su.has_skill(entry_id):
-            cost = SWORD_SKILL_DEFS[entry_id].cost
+        elif kind == "skill" and su.can_buy(entry_id):
+            cost = su.next_cost(entry_id)
             if self.player.xp >= cost:
                 self.player.xp -= cost
-                su.purchase_skill(entry_id)
+                su.buy_rank(entry_id)
                 save_sword(su)
 
     def _swap_choice(self, choice: str) -> None:
@@ -1753,71 +1747,8 @@ class GameView(arcade.View):
             100, SCREEN_WIDTH - 100, 80, SCREEN_HEIGHT - 80, (20, 20, 30, 230),
         )
         self.clicks.add_modal()
-        self._draw_sword_submenu(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 120)
-
-    def _draw_sword_submenu(self, cx: float, top: float) -> None:
-        """Draw the sword upgrade sub-menu."""
-        draw_text(
-            "SWORD UPGRADES",
-            cx,
-            top,
-            arcade.color.YELLOW,
-            28,
-            anchor_x="center",
-        )
-        draw_text(
-            f"Available XP: {self.player.xp}",
-            cx,
-            top - 35,
-            arcade.color.WHITE,
-            18,
-            anchor_x="center",
-        )
-
-        entries = self._sword_submenu_entries()
-        su = self.sword_upgrades
-        btn_left, btn_right = SCREEN_WIDTH - 420, SCREEN_WIDTH - 160
-
-        for i, (kind, entry_id) in enumerate(entries):
-            y = top - 90 - i * 55
-            selected = i == self.sword_submenu_selected
-            color = arcade.color.YELLOW if selected else arcade.color.WHITE
-            # Clicking the row buys it, same as its button
-            draw_hover_frame(self.clicks, 180, btn_left - 160, y - 26, y + 26,
-                             ("sword_buy", i))
-
-            if kind == "stat":
-                defn = SWORD_STAT_DEFS[entry_id]
-                level = su.stat_levels.get(entry_id, 1)
-                cost = su.stat_upgrade_cost(entry_id)
-                draw_text(f"{defn.display_name} (Lv {level})", 200, y, color, 20)
-                draw_text(
-                    f"Current: {su.stat_value(entry_id):.0f}  (+{defn.growth:.0f}/lv)",
-                    200, y - 20, (160, 160, 160), 13,
-                )
-                bulk_cost = su.stat_upgrade_cost(entry_id, BULK_UPGRADE_LEVELS)
-                mid = (btn_left + btn_right) / 2
-                draw_button(self.clicks, btn_left - 140, mid - 75, y - 18, y + 18,
-                            f"+1: {cost} XP", ("sword_buy", i),
-                            enabled=self.player.xp >= cost, accent=(80, 220, 80))
-                draw_button(self.clicks, mid - 65, btn_right, y - 18, y + 18,
-                            f"+{BULK_UPGRADE_LEVELS}: {bulk_cost} XP",
-                            ("sword_buy", i, BULK_UPGRADE_LEVELS),
-                            enabled=self.player.xp >= bulk_cost, accent=(80, 220, 80))
-            elif kind == "skill":
-                skill_def = SWORD_SKILL_DEFS[entry_id]
-                owned = su.has_skill(entry_id)
-                label = skill_def.name + (" (owned)" if owned else "")
-                draw_text(label, 200, y, color, 20)
-                draw_text(skill_def.description, 200, y - 20, (160, 160, 160), 13)
-                affordable = self.player.xp >= skill_def.cost
-                draw_button(self.clicks, btn_left, btn_right, y - 18, y + 18,
-                            "Purchased" if owned else f"Buy: {skill_def.cost} XP",
-                            ("sword_buy", i), enabled=affordable and not owned,
-                            accent=(80, 220, 80))
-
-        draw_button(self.clicks, cx - 250, cx - 10, 100, 140, "Back  [ESC]", ("sword_back",))
-        draw_button(self.clicks, cx + 10, cx + 250, 100, 140, "Close  [TAB]", ("inv_close",))
+        draw_sword_menu(self.player, self.sword_submenu_selected, self.clicks,
+                        SCREEN_WIDTH / 2, SCREEN_HEIGHT - 120)
 
     def _draw_swap_prompt(self) -> None:
         drop = self.pending_swap
