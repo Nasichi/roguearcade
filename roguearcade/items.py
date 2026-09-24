@@ -72,6 +72,9 @@ class RarityDef:
     appears_at: Optional[float] = None
     # Relative weight lost per difficulty, so lower tiers thin out far away
     fade_per_difficulty: float = 0.0
+    # Hard gate: never drops where the location's difficulty is lower
+    # (reward bonuses don't count, see roll_rarity)
+    min_difficulty: float = 0.0
 
 
 # Rarer items gain far more per level, so leveling a rare find from level 1
@@ -85,9 +88,14 @@ RARITY_DEFS: Dict[str, RarityDef] = {
     "rare": RarityDef("Rare", 1.5, 2.4, (80, 120, 255), 22, appears_at=2.5),
     "epic": RarityDef("Epic", 1.85, 3.4, (180, 80, 255), 14, appears_at=4.5),
     "legendary": RarityDef("Legendary", 2.2, 4.6, (255, 170, 40), 8, appears_at=6.5),
+    # Only past the lava (difficulty is softened there, see enemies.difficulty_at)
+    "mythic": RarityDef("Mythic", 2.6, 6.0, (80, 240, 220), 7, appears_at=8.9,
+                        min_difficulty=8.0),
 }
 
-RARITY_ORDER = ["common", "uncommon", "rare", "epic", "legendary"]
+RARITY_ORDER = ["common", "uncommon", "rare", "epic", "legendary", "mythic"]
+# Forges and lifted curses can raise an item up to this rarity, not beyond (Mythic only drops)
+MAX_UPGRADED_RARITY = "legendary"
 
 
 def rarity_weight(rdef: RarityDef, difficulty: float) -> float:
@@ -99,9 +107,14 @@ def rarity_weight(rdef: RarityDef, difficulty: float) -> float:
     return w
 
 
-def roll_rarity(difficulty: float = 0.0) -> str:
-    """Roll a rarity id.  Rarer tiers unlock with distance from the origin."""
-    weights = {rid: rarity_weight(rdef, difficulty) for rid, rdef in RARITY_DEFS.items()}
+def roll_rarity(difficulty: float = 0.0, bonus: float = 0.0) -> str:
+    """Roll a rarity id.  Rarer tiers unlock with distance from the origin.
+
+    *bonus* rolls as if further out (vaults, dens, bosses), but tiers gated by
+    ``min_difficulty`` only check the real *difficulty* of the location.
+    """
+    weights = {rid: rarity_weight(rdef, difficulty + bonus) if difficulty >= rdef.min_difficulty
+               else 0.0 for rid, rdef in RARITY_DEFS.items()}
     total = sum(weights.values())
     r = random.random() * total
     cumulative = 0.0
@@ -323,6 +336,8 @@ class ItemTemplate:
     set_id: Optional[str] = None
     # Unique items: never in normal loot pools, always active effects
     unique: bool = False
+    # Only dropped by the boss that names it (EnemyTemplate.boss_unique)
+    boss_only: bool = False
     description: str = ""
     effects: List[Effect] = field(default_factory=list)
 
@@ -521,6 +536,33 @@ ITEM_TEMPLATES: Dict[str, ItemTemplate] = {
         effects=[Effect("retaliate_status", {"status": "freeze", "duration": 1.5,
                                              "chance": 0.35})],
     ),
+
+    # ── Boss uniques (only from the bosses past the lava, as Mythic) ──
+    "unique_frostbrand": ItemTemplate(
+        slot=SLOT_CLOAK, name="Frostbrand Mantle",
+        base_stats={"speed": 30, "armor": 4},
+        stat_growth={"speed": 6, "armor": 1.5},
+        unique=True, boss_only=True,
+        description="Sword hits slow enemies 40% for 2s; 15% chance to freeze for 1s",
+        effects=[Effect("apply_status", {"status": "slow", "duration": 2.0, "potency": 0.4}),
+                 Effect("apply_status", {"status": "freeze", "duration": 1.0, "chance": 0.15})],
+    ),
+    "unique_umbral_band": ItemTemplate(
+        slot=SLOT_RING, name="Umbral Band",
+        base_stats={"damage": 8, "max_health": 10},
+        stat_growth={"damage": 3, "max_health": 3},
+        unique=True, boss_only=True,
+        description="See 200 further in darkness; 20% chance to deal double damage",
+        effects=[Effect("stat_add", {"vision": 200}), Effect("crit", {"chance": 0.2, "mult": 2.0})],
+    ),
+    "unique_abyssal_heart": ItemTemplate(
+        slot=SLOT_NECKLACE, name="Heart of the Abyss",
+        base_stats={"max_health": 40, "armor": 4},
+        stat_growth={"max_health": 12, "armor": 1.5},
+        unique=True, boss_only=True,
+        description="+25% damage; kills heal 3% of max HP",
+        effects=[Effect("stat_mult", {"damage": 1.25}), Effect("heal_on_kill", {"pct": 0.03})],
+    ),
 }
 
 
@@ -536,7 +578,8 @@ def droppable_template_ids(exclude: Iterable[str] = ()) -> List[str]:
 def roll_unique(exclude: Iterable[str] = ()) -> Optional[str]:
     """Pick a random unique template id not in *exclude* (None if none left)."""
     excluded = set(exclude)
-    candidates = [tid for tid, t in ITEM_TEMPLATES.items() if t.unique and tid not in excluded]
+    candidates = [tid for tid, t in ITEM_TEMPLATES.items()
+                  if t.unique and not t.boss_only and tid not in excluded]
     return random.choice(candidates) if candidates else None
 
 # Mapping: enemy template id -> list of item template ids that enemy drops
@@ -548,6 +591,12 @@ ENEMY_DROP_TABLE: Dict[str, List[str]] = {
     "big_slime": ["slime_belt", "slime_ring", "slime_necklace"],
     "skeleton_guard": ["bone_helmet", "bone_armor", "bone_shoulderpads"],
     "wraith": ["shadow_cloak", "shadow_legs", "shadow_feet"],
+    "frost_wolf": ["hunter_helmet", "hunter_legs", "hunter_ring"],
+    "ice_golem": ["hunter_helmet", "hunter_legs", "hunter_ring"],
+    "shade": ["shadow_cloak", "shadow_legs", "shadow_feet"],
+    "void_caster": ["shadow_cloak", "shadow_legs", "shadow_feet"],
+    "abyssal_horror": ["bone_helmet", "bone_armor", "bone_shoulderpads"],
+    "soul_reaper": ["bone_helmet", "bone_armor", "bone_shoulderpads"],
 }
 
 
@@ -686,8 +735,8 @@ class Item:
         self.curse_lifted = True
         if self.enchantment is None:
             self.enchantment = cp.lift_enchantment
-        elif self.rarity in RARITY_ORDER[:-1]:
-            self.rarity = RARITY_ORDER[RARITY_ORDER.index(self.rarity) + 1]
+        elif self.rarity_rank < RARITY_ORDER.index(MAX_UPGRADED_RARITY):
+            self.rarity = RARITY_ORDER[self.rarity_rank + 1]
         return True
 
     # Serialisation helpers (for persistence)

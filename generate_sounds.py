@@ -144,6 +144,14 @@ def make_sounds():
     save(mix((tone(70, 1.2, "saw", attack=0.15, decay=0.6, slide=0.7, vibrato=0.08), 0.6),
              (tone(105, 1.2, "square", attack=0.15, decay=0.6, slide=0.7), 0.2),
              (noise(1.2, lowpass=0.08, attack=0.1, decay=0.6, seed=14), 0.7)), "boss_roar")
+    save(mix((noise(2.0, lowpass=0.05, attack=0.6, decay=0.8, seed=16), 1.0),
+             (tone(220, 2.0, "sine", attack=0.6, decay=0.8, slide=1.4, vibrato=0.1), 0.15)),
+         "wind")
+    save(mix((noise(0.5, lowpass=0.15, decay=0.4, seed=17), 1.0),
+             (tone(120, 0.45, "square", slide=0.4, decay=0.4), 0.3),
+             (tone(900, 0.2, "triangle", slide=0.3, decay=0.3), 0.15)), "eruption")
+    save(mix((tone(55, 0.5, "saw", attack=0.1, decay=0.6, vibrato=0.2), 0.5),
+             (tone(82, 0.5, "sine", attack=0.1, decay=0.6, slide=0.8), 0.4)), "rift")
     save(seq((noise(1.4, lowpass=0.1, decay=0.7, seed=15), 0, 1.0),
              (tone(90, 1.3, "saw", slide=0.3, decay=0.7), 0, 0.4),
              (tone(523, 0.4, "triangle", decay=0.7), 0.5, 0.3),

@@ -9,6 +9,7 @@ import arcade
 
 from roguearcade.constants import (
     ABILITY_SLOTS,
+    ICE_TRACTION,
     EQUIPMENT_SLOTS,
     HOTBAR_SLOTS,
     HOTBAR_STACK,
@@ -121,6 +122,11 @@ class Player:
 
         # Speed multiplier (e.g., reduced by hazards)
         self.speed_multiplier: float = 1.0
+        # Velocity; on slippery ground (set by GameView) it eases toward the
+        # input instead of following it at once, so the player slides
+        self.vx: float = 0.0
+        self.vy: float = 0.0
+        self.slippery: bool = False
 
         # Consumable hotbar: each slot is [consumable_id, count] or None
         self.hotbar: List[Optional[List[Any]]] = [None] * HOTBAR_SLOTS
@@ -267,6 +273,11 @@ class Player:
         }
 
     @property
+    def vision_bonus(self) -> float:
+        """Extra sight radius in dark areas (the ``vision`` stat)."""
+        return self.stat("vision")
+
+    @property
     def pickup_radius(self) -> float:
         """Reach beyond the player's radius for picking up drops."""
         return self.stat("pickup_radius", PICKUP_RADIUS)
@@ -408,8 +419,16 @@ class Player:
             if length > 0:
                 dx /= length
                 dy /= length
-            self.x += dx * self.speed * self.speed_multiplier * dt
-            self.y += dy * self.speed * self.speed_multiplier * dt
+            target_vx = dx * self.speed * self.speed_multiplier
+            target_vy = dy * self.speed * self.speed_multiplier
+            if self.slippery:
+                k = min(1.0, ICE_TRACTION * dt)
+                self.vx += (target_vx - self.vx) * k
+                self.vy += (target_vy - self.vy) * k
+            else:
+                self.vx, self.vy = target_vx, target_vy
+            self.x += self.vx * dt
+            self.y += self.vy * dt
 
         # Attack
         if self.attack is not None:

@@ -34,7 +34,7 @@ from roguearcade.constants import (
     UNIQUE_DROP_CHANCE_DEN,
 )
 from roguearcade.enemies import difficulty_at
-from roguearcade.items import ENCHANTMENT_DEFS, RARITY_ORDER, Item
+from roguearcade.items import ENCHANTMENT_DEFS, MAX_UPGRADED_RARITY, RARITY_ORDER, Item
 from roguearcade.sprites import get_sprite
 from roguearcade.ui_text import draw_text
 
@@ -240,7 +240,8 @@ def forge_reroll_cost(item: Item, difficulty: float) -> int:
 
 
 def can_raise_rarity(item: Item) -> bool:
-    return not item.is_unique and item.rarity_rank < len(RARITY_ORDER) - 1
+    """Forges raise rarity up to MAX_UPGRADED_RARITY (Mythic only drops)."""
+    return not item.is_unique and item.rarity_rank < RARITY_ORDER.index(MAX_UPGRADED_RARITY)
 
 
 def raise_rarity(item: Item) -> None:

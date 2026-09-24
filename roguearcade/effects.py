@@ -19,7 +19,7 @@ them to ``event.player.emit``; ``GameView`` adds them to the world.
 
 Known stat names: ``max_health``, ``armor``, ``speed``, ``damage``, ``range``,
 ``arc``, ``damage_taken``, ``pickup_radius``, ``cooldown`` (ability cooldowns,
-multiplicative).
+multiplicative), ``vision`` (extra sight radius in dark areas).
 
 Add new effects by writing a hook function and registering it in
 ``EFFECT_DEFS``.

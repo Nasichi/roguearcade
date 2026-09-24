@@ -83,4 +83,4 @@ The starter set is implemented (see `abilities.py`): Dash, Fireball, Ground Slam
 - **Pause and settings**: ESC pause overlay (resume, settings, quit to menu); volume, auto-salvage toggle and FPS cap saved to `settings.json`.
 - **Navigation**: minimap corner and edge-of-screen arrows to the nearest landmarks, the portal, the treasure goblin and the active boss.
 - **Run records**: best distance, kills, level, time and bosses killed, saved with the sword; a run summary on the death screen and records in the main menu.
-- **Tech**: a pytest suite from the headless test scripts, split `views.py` (world events into their own module), and batched enemy rendering (SpriteList) to hold 240 FPS with 100 enemies on screen.
+- **Tech**: a pytest suite from the headless test scripts, split `views.py` (world events into their own module), and batched enemy rendering (SpriteList) to hold 240 FPS with 100 enemies on screen. This matters most in the outer areas: many elites (glow, aura, label) and fast enemies crowding the player drop the Abyss to ~90 FPS with 70 enemies on screen.

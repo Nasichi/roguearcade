@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import arcade
 
@@ -32,6 +32,8 @@ from roguearcade.constants import (
     DIFFICULTY_DMG_SCALE,
     DIFFICULTY_HP_SCALE,
     DIFFICULTY_SCALE_DISTANCE,
+    DIFFICULTY_SOFTEN_FACTOR,
+    DIFFICULTY_SOFTEN_START,
     DIFFICULTY_XP_SCALE,
     ELITE_DAMAGE_MULT,
     ELITE_HEALTH_MULT,
@@ -43,6 +45,9 @@ from roguearcade.constants import (
     ENEMY_SPAWN_RADIUS_MIN,
     MAX_ENEMIES,
 )
+
+if TYPE_CHECKING:
+    from roguearcade.biomes import BiomeDef
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +87,12 @@ class EnemyTemplate:
     trail: Optional[TrailDef] = None
     # Biome boss: never spawns naturally, never despawns, immune to knockback
     boss: bool = False
+    # Unique item a boss drops (see items.ItemTemplate.boss_only)
+    boss_unique: Optional[str] = None
+    # Player debuff (buff id, seconds) applied when this enemy or its shot hits
+    on_hit_buff: Optional[Tuple[str, float]] = None
+    # Natural spawns come in packs of this many (min, max)
+    pack_size: Tuple[int, int] = (1, 1)
 
 
 ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
@@ -231,6 +242,49 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         trail=TrailDef(interval=0.35, radius=34, dps_pct=0.6, lifetime=3.0,
                        color=(255, 90, 20)),
     ),
+    # --- Past the lava: signature enemies of the outer areas ---
+    "frost_wolf": EnemyTemplate(
+        name="Frost Wolf", color=(180, 210, 240), sprite_name="frost_wolf",
+        radius=22, base_health=45, base_damage=14, speed=210, base_xp=22,
+        spawn_weight=(2, 1), biome_exclusive=True, pack_size=(2, 4),
+        on_hit_buff=("chilled", 2.0),
+    ),
+    "ice_golem": EnemyTemplate(
+        name="Ice Golem", color=(150, 200, 240), sprite_name="ice_golem",
+        radius=30, base_health=110, base_damage=18, speed=70, base_xp=35,
+        behavior="kite", projectile_speed=300, shoot_range=380, attack_cooldown=2.0,
+        spawn_weight=(2, 1), biome_exclusive=True, on_hit_buff=("chilled", 2.5),
+    ),
+    "shade": EnemyTemplate(
+        name="Shade", color=(90, 70, 130), sprite_name="shade",
+        radius=22, base_health=50, base_damage=20, speed=170, base_xp=30,
+        behavior="phase",
+        behavior_params={"visible_time": 1.8, "faded_time": 1.2, "faded_speed_mult": 2.0},
+        spawn_weight=(2, 1), biome_exclusive=True,
+    ),
+    "void_caster": EnemyTemplate(
+        name="Void Caster", color=(170, 90, 230), sprite_name="void_caster",
+        radius=24, base_health=60, base_damage=16, speed=110, base_xp=34,
+        behavior="orbit", behavior_params={"orbit_radius": 280},
+        projectile_speed=380, attack_cooldown=1.0,
+        spawn_weight=(2, 1), biome_exclusive=True,
+    ),
+    "abyssal_horror": EnemyTemplate(
+        name="Abyssal Horror", color=(140, 30, 70), sprite_name="abyssal_horror",
+        radius=34, attack_range=42, base_health=180, base_damage=26, speed=95, base_xp=60,
+        behavior="boss",
+        behavior_params={"interval": 3.2, "attacks": [
+            {"type": "slam", "radius": 130, "damage_mult": 1.3, "windup": 0.8},
+            {"type": "charge", "windup": 0.6, "dash_time": 0.5, "dash_speed_mult": 3.5},
+        ]},
+        spawn_weight=(1.5, 1), biome_exclusive=True,
+    ),
+    "soul_reaper": EnemyTemplate(
+        name="Soul Reaper", color=(80, 220, 180), sprite_name="soul_reaper",
+        radius=26, base_health=90, base_damage=22, speed=90, base_xp=45,
+        behavior="kite", projectile_speed=420, shoot_range=420, attack_cooldown=1.6,
+        spawn_weight=(2, 1), biome_exclusive=True,
+    ),
     # --- Biome bosses (spawned by GameView at BiomeDef.boss_distance) ---
     "slime_king": EnemyTemplate(
         name="Slime King",
@@ -302,6 +356,54 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         ]},
         trail=TrailDef(interval=0.3, radius=50, dps_pct=0.5, lifetime=3.5,
                        color=(255, 90, 20)),
+        boss=True,
+    ),
+    "frost_wyrm": EnemyTemplate(
+        name="Frost Wyrm",
+        color=(150, 210, 255),
+        sprite_name="frost_wyrm",
+        radius=64, attack_range=72,
+        base_health=2800, base_damage=26, speed=90, base_xp=1200,
+        behavior="boss",
+        behavior_params={"interval": 2.6, "attacks": [
+            {"type": "volley", "count": 7, "spread": 0.7, "speed": 360, "windup": 0.5},
+            {"type": "radial", "count": 18, "speed": 280, "windup": 0.7},
+            {"type": "slam", "radius": 200, "damage_mult": 1.5, "windup": 0.9},
+            {"type": "summon", "template": "frost_wolf", "count": 3, "windup": 0.5},
+        ]},
+        on_hit_buff=("chilled", 2.5), boss_unique="unique_frostbrand",
+        boss=True,
+    ),
+    "umbral_king": EnemyTemplate(
+        name="Umbral King",
+        color=(130, 80, 200),
+        sprite_name="umbral_king",
+        radius=60, attack_range=68,
+        base_health=3600, base_damage=30, speed=100, base_xp=1600,
+        behavior="boss",
+        behavior_params={"interval": 2.4, "attacks": [
+            {"type": "radial", "count": 22, "speed": 300, "windup": 0.7},
+            {"type": "summon", "template": "shade", "count": 3, "windup": 0.5},
+            {"type": "charge", "windup": 0.6, "dash_time": 0.6, "dash_speed_mult": 4.2},
+            {"type": "volley", "count": 5, "spread": 0.5, "speed": 380, "windup": 0.5},
+        ]},
+        boss_unique="unique_umbral_band",
+        boss=True,
+    ),
+    "the_devourer": EnemyTemplate(
+        name="The Devourer",
+        color=(200, 40, 90),
+        sprite_name="the_devourer",
+        radius=74, attack_range=82,
+        base_health=5000, base_damage=34, speed=80, base_xp=2200,
+        behavior="boss",
+        behavior_params={"interval": 2.4, "attacks": [
+            {"type": "slam", "radius": 240, "damage_mult": 1.7, "windup": 1.0},
+            {"type": "radial", "count": 24, "speed": 280, "windup": 0.7},
+            {"type": "volley", "count": 7, "spread": 0.8, "speed": 360, "windup": 0.5},
+            {"type": "summon", "template": "abyssal_horror", "count": 2, "windup": 0.6},
+        ]},
+        boss_unique="unique_abyssal_heart",
         boss=True,
     ),
 }
@@ -588,9 +690,10 @@ class Enemy:
 
     @property
     def damage_taken_mult(self) -> float:
-        return 1.0 + sum(
+        vulnerable = 1.0 + sum(
             a.potency for a in self.statuses.values() if a.defn.vulnerability
         )
+        return vulnerable * math.prod(a.damage_taken_mult for a in self.affixes)
 
     # ------------------------------------------------------------------
     # Actions used by behaviors
@@ -811,9 +914,16 @@ class Enemy:
 
 
 def difficulty_at(x: float, y: float) -> float:
-    """Return a difficulty multiplier based on distance from world origin."""
+    """Difficulty at a world position: +1 per 1000 px, softened past the lava.
+
+    Beyond DIFFICULTY_SOFTEN_START it grows by DIFFICULTY_SOFTEN_FACTOR per
+    1000 px, so the outer areas stay beatable and get hard through their rules.
+    """
     dist = math.hypot(x, y)
-    return dist / DIFFICULTY_SCALE_DISTANCE
+    if dist <= DIFFICULTY_SOFTEN_START:
+        return dist / DIFFICULTY_SCALE_DISTANCE
+    return (DIFFICULTY_SOFTEN_START
+            + (dist - DIFFICULTY_SOFTEN_START) * DIFFICULTY_SOFTEN_FACTOR) / DIFFICULTY_SCALE_DISTANCE
 
 
 def choose_template(difficulty: float, biome_weights: Dict[str, float] | None = None) -> str:
@@ -845,12 +955,13 @@ def choose_template(difficulty: float, biome_weights: Dict[str, float] | None = 
 
 
 def spawn_enemies(
-    enemies: List[Enemy],
-    player_x: float,
-    player_y: float,
-    biome_weights: Dict[str, float] | None = None,
+    enemies: List[Enemy], player_x: float, player_y: float, biome: "BiomeDef",
 ) -> None:
-    """Maintain the enemy population around the player."""
+    """Maintain the enemy population around the player, following the biome's rules.
+
+    The biome sets the enemy weights, extra elite chance and affixes, and a
+    speed multiplier.
+    """
     if len(enemies) >= MAX_ENEMIES:
         return
 
@@ -862,10 +973,17 @@ def spawn_enemies(
         ey = player_y + math.sin(angle) * dist
 
         diff = difficulty_at(ex, ey)
-        tid = choose_template(diff, biome_weights)
-        enemy = Enemy(tid, ex, ey, diff)
-        enemy.make_elite(roll_affixes(diff))
-        enemies.append(enemy)
+        tid = choose_template(diff, biome.enemy_weights)
+        for i in range(random.randint(*ENEMY_TEMPLATES[tid].pack_size)):
+            if len(enemies) >= MAX_ENEMIES:
+                break
+            a = random.uniform(0, 2 * math.pi)
+            offset = 0 if i == 0 else random.uniform(40, 90)
+            enemy = Enemy(tid, ex + math.cos(a) * offset, ey + math.sin(a) * offset, diff)
+            enemy.speed *= biome.enemy_speed_mult
+            enemy.make_elite(roll_affixes(diff, bonus_chance=biome.elite_bonus,
+                                          extra=biome.extra_affixes))
+            enemies.append(enemy)
 
 
 def despawn_far_enemies(enemies: List[Enemy], player_x: float, player_y: float) -> None:

@@ -9,10 +9,9 @@ from typing import List, Optional, Tuple
 import arcade
 import arcade.key as keys
 
-from roguearcade.areas import Beam, Explosion, GroundPatch
+from roguearcade.areas import Beam, Eruption, Explosion, GroundPatch
 from roguearcade.biomes import (
     BIOME_DEFS,
-    HAZARD_RADIUS,
     biome_at,
     biome_id_at,
     get_visible_hazards,
@@ -46,7 +45,9 @@ from roguearcade.constants import (
     TREASURE_GOBLIN_SPAWN_CHANCE,
     UNIQUE_DROP_CHANCE_DEN,
     UNIQUE_DROP_CHANCE_PORTAL,
-    WORLD_SIZE,
+    VISION_EASE,
+    VISION_OFF,
+    WORLD_RADIUS,
 )
 from roguearcade.consumables import CONSUMABLE_DEFS, roll_consumable
 from roguearcade.perks import ABILITY, PERK_DEFS, roll_level_choices
@@ -61,6 +62,8 @@ from roguearcade.inventory_ui import (
 from roguearcade.sprites import get_sprite, item_sprite
 from roguearcade import audio
 from roguearcade.ui_text import draw_text
+from roguearcade.weather import Weather
+from roguearcade.lighting import draw_darkness
 from roguearcade.abilities import ABILITY_DEFS
 from roguearcade.ability_ui import bar_width, draw_ability_bar
 from roguearcade.levelup_ui import draw_level_up
@@ -338,6 +341,12 @@ class GameView(arcade.View):
 
         # Treasure goblin (spawned via chance in spawn cycle)
         self.treasure_goblin: Optional[Enemy] = None
+
+        # Storms of the current biome, eruption warnings, and the sight radius
+        # in dark areas (eased toward the target; None = no darkness)
+        self.weather = Weather()
+        self.eruptions: List[Eruption] = []
+        self.vision: Optional[float] = None
 
         # Biome bosses: one per biome per run (see BiomeDef.boss)
         self.bosses_spawned: set = set()
@@ -742,24 +751,35 @@ class GameView(arcade.View):
         if self.mouse_held:
             self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
 
-        # Apply hazard speed modifier and enemy auras (e.g. Frost Aura elites)
-        hazard = player_hazard(self.player.x, self.player.y)
-        if hazard is not None:
-            self.player.speed_multiplier = hazard.speed_multiplier
-        else:
-            self.player.speed_multiplier = 1.0
+        # Terrain (hazard slow, ice, pull), storms and enemy auras (Frost Aura elites)
+        found = player_hazard(self.player.x, self.player.y)
+        hazard = found[2] if found is not None else None
         px, py = self.player.x, self.player.y
+        self.player.speed_multiplier = hazard.speed_multiplier if hazard else 1.0
+        self.player.speed_multiplier *= self.weather.player_speed_mult()
         self.player.speed_multiplier *= min(
             (e.player_speed_mult_at(px, py) for e in self.enemies if e.is_elite),
             default=1.0,
         )
+        self.player.slippery = hazard is not None and hazard.slippery
+        if hazard is not None and hazard.pull > 0:
+            # Void rift: drag the player toward its center
+            hx, hy = found[0] - px, found[1] - py
+            d = math.hypot(hx, hy)
+            if d > 1:
+                step = min(d, hazard.pull * dt)
+                self.player.x += hx / d * step
+                self.player.y += hy / d * step
+            if self.hazard_damage_timer <= 0:
+                audio.play("rift", 0.6)
 
         self.player.update(dt)
 
-        # Clamp player to world bounds
-        ws = WORLD_SIZE
-        self.player.x = max(-ws, min(ws, self.player.x))
-        self.player.y = max(-ws, min(ws, self.player.y))
+        # Keep the player inside the round world
+        dist = math.hypot(self.player.x, self.player.y)
+        if dist > WORLD_RADIUS:
+            self.player.x *= WORLD_RADIUS / dist
+            self.player.y *= WORLD_RADIUS / dist
 
         # Hazard damage (periodic ticks)
         if hazard is not None:
@@ -781,17 +801,19 @@ class GameView(arcade.View):
         self._update_blood_moon(dt)
         self._update_portal(dt)
         self._update_bosses()
+        px, py = self.player.x, self.player.y
+        self.weather.update(dt, biome_id_at(px, py), biome_at(px, py), px, py,
+                            difficulty_at(px, py), self._add_world_object)
+        self._update_vision(dt)
 
         # Spawn / despawn enemies (biome-aware)
         current_biome = biome_at(self.player.x, self.player.y)
         self.spawn_timer -= dt
         if self.spawn_timer <= 0:
-            spawn_enemies(self.enemies, self.player.x, self.player.y,
-                          current_biome.enemy_weights)
+            spawn_enemies(self.enemies, self.player.x, self.player.y, current_biome)
             # During blood moon, spawn an extra batch
             if self.blood_moon_active:
-                spawn_enemies(self.enemies, self.player.x, self.player.y,
-                              current_biome.enemy_weights)
+                spawn_enemies(self.enemies, self.player.x, self.player.y, current_biome)
             # Chance to spawn treasure goblin
             if (self.treasure_goblin is None
                     and random.random() < TREASURE_GOBLIN_SPAWN_CHANCE):
@@ -818,7 +840,7 @@ class GameView(arcade.View):
             # Melee hit on player (on_damaged effects such as thorns fire inside)
             if enemy.can_melee(self.player.x, self.player.y, self.player.radius):
                 dmg_taken = self.player.take_damage(enemy.damage, attacker=enemy)
-                enemy.on_damaged_player(dmg_taken)
+                self._enemy_hit_player(enemy, dmg_taken)
 
         # Enemies summoned this frame (boss minions) join after the loop
         self.enemies.extend(self.pending_spawns)
@@ -845,7 +867,7 @@ class GameView(arcade.View):
                 dmg_taken = self.player.take_damage(proj.damage)
                 proj.alive = False
                 if proj.owner is not None:
-                    proj.owner.on_damaged_player(dmg_taken)
+                    self._enemy_hit_player(proj.owner, dmg_taken)
 
         self.projectiles = [p for p in self.projectiles if p.alive]
 
@@ -866,6 +888,12 @@ class GameView(arcade.View):
             if enemy.killed:
                 self.player.on_kill(enemy, self.enemies)
                 audio.play("kill", 0.6)
+                for affix in enemy.affixes:
+                    if affix.death_explosion is not None:  # Volatile elites
+                        radius, mult = affix.death_explosion
+                        self._add_world_object(Explosion(
+                            enemy.x, enemy.y, radius, enemy.damage * mult,
+                            color=affix.color, hurts_enemies=False))
                 for item in self.equipment.register_kill():
                     self.notify(
                         f"The curse on {item.name} lifted! It is now {item.display_name}"
@@ -953,6 +981,13 @@ class GameView(arcade.View):
         if self.camera is not None:
             self.camera.position = (self.player.x, self.player.y)
 
+    def _enemy_hit_player(self, enemy: Enemy, damage: float) -> None:
+        """*enemy* (or its shot) hurt the player: affix lifesteal, on-hit debuffs (chill)."""
+        enemy.on_damaged_player(damage)
+        debuff = enemy.template.on_hit_buff
+        if debuff is not None and damage > 0:
+            self.player.add_buff(*debuff)
+
     def _add_world_object(self, obj: object) -> None:
         """Add an object produced by an enemy or a player effect to the world."""
         if isinstance(obj, Projectile):
@@ -973,6 +1008,8 @@ class GameView(arcade.View):
             self.fx.append(obj)
         elif isinstance(obj, GroundPatch):
             self.ground_patches.append(obj)
+        elif isinstance(obj, Eruption):
+            self.eruptions.append(obj)
         elif isinstance(obj, Beam):
             self.fx.append(obj)
         elif isinstance(obj, Enemy) and obj.ally:
@@ -1048,6 +1085,15 @@ class GameView(arcade.View):
         for fx in self.fx:
             fx.update(dt)
         self.fx = [fx for fx in self.fx if fx.alive]
+
+        # Eruption warnings turn into blasts
+        for eruption in self.eruptions:
+            eruption.update(dt)
+            blast = eruption.explosion()
+            if blast is not None:
+                audio.play("eruption", 0.7)
+                self._add_world_object(blast)
+        self.eruptions = [e for e in self.eruptions if e.alive]
 
         for patch in self.ground_patches:
             patch.update(dt)
@@ -1171,7 +1217,7 @@ class GameView(arcade.View):
         diff = difficulty_at(x, y)
         for tid in random.sample(candidates, min(count, len(candidates))):
             item = Item(template_id=tid, level=level,
-                        rarity=roll_rarity(diff + rarity_bonus),
+                        rarity=roll_rarity(diff, rarity_bonus),
                         enchantment=roll_enchantment())
             curse = roll_curse(curse_chance)
             if curse is not None:
@@ -1257,7 +1303,7 @@ class GameView(arcade.View):
             item = Item(
                 template_id=tid,
                 level=max(1, int(diff)),
-                rarity=roll_rarity(diff + 1),
+                rarity=roll_rarity(diff, 1),
                 enchantment=roll_enchantment(),
             )
             offset_angle = random.uniform(0, 2 * math.pi)
@@ -1265,6 +1311,16 @@ class GameView(arcade.View):
             oy = enemy.y + math.sin(offset_angle) * random.uniform(15, 40)
             self.item_drops.append(_ItemDrop(ox, oy, item))
         self.notify("Treasure Goblin slain! Loot everywhere!")
+
+    def _update_vision(self, dt: float) -> None:
+        """Ease the sight radius toward the biome's darkness (or a blizzard's)."""
+        biome = biome_at(self.player.x, self.player.y)
+        limits = [r for r in (biome.vision_radius, self.weather.vision_radius()) if r]
+        target = min(limits) + self.player.vision_bonus if limits else None
+        current = self.vision if self.vision is not None else VISION_OFF
+        goal = target if target is not None else VISION_OFF
+        current += (goal - current) * min(1.0, VISION_EASE * dt)
+        self.vision = None if target is None and current > VISION_OFF - 50 else current
 
     def _update_bosses(self) -> None:
         """Spawn the current biome's boss once the player is far enough in."""
@@ -1289,10 +1345,18 @@ class GameView(arcade.View):
         self.notify(f"{boss.name} approaches!")
 
     def _boss_defeated(self, boss: Enemy) -> None:
-        """A boss always drops a unique and two good items."""
+        """A boss always drops a unique and two good items.
+
+        Bosses with a ``boss_unique`` drop that item as Mythic (a random unique
+        if it is already equipped).
+        """
         if boss is self.active_boss:
             self.active_boss = None
-        self.drop_unique(boss.x, boss.y, 1.0)
+        own = boss.template.boss_unique
+        if own is not None and own not in self._equipped_template_ids():
+            self.item_drops.append(_ItemDrop(boss.x + 30, boss.y, Item(own, rarity="mythic")))
+        else:
+            self.drop_unique(boss.x, boss.y, 1.0)
         self.drop_loot(boss.x, boss.y, 2, rarity_bonus=2)
         audio.play("boss_death")
         self.notify(f"{boss.name} defeated!")
@@ -1359,7 +1423,7 @@ class GameView(arcade.View):
             item = Item(
                 template_id=tid,
                 level=max(1, int(diff) + 1),
-                rarity=roll_rarity(diff + 3),  # heavily boosted rarity
+                rarity=roll_rarity(diff, 3),  # heavily boosted rarity
                 enchantment=roll_enchantment(),
             )
             self.item_drops.append(_ItemDrop(portal.x, portal.y, item))
@@ -1397,6 +1461,13 @@ class GameView(arcade.View):
         # Lingering ground patches (e.g. magma trails)
         for patch in self.ground_patches:
             patch.draw()
+        for eruption in self.eruptions:
+            eruption.draw()
+
+        # Edge of the world (a faint ring where the player is stopped)
+        if math.hypot(self.player.x, self.player.y) > WORLD_RADIUS - SCREEN_WIDTH:
+            arcade.draw_circle_outline(0, 0, WORLD_RADIUS + 40, (140, 60, 200, 160), 6,
+                                       num_segments=720)
 
         # Landmarks
         for lm in self.landmarks.in_rect(*self._landmark_view_rect()):
@@ -1446,6 +1517,10 @@ class GameView(arcade.View):
         self.player.draw()
         self.player.draw_health_bar()
 
+        # Darkness: only the light around the player stays visible
+        if self.vision is not None:
+            draw_darkness(self.player.x, self.player.y, self.vision, self._view_bounds())
+
         # Blood moon red overlay (world space)
         if self.blood_moon_active and self.camera is not None:
             vl = self.camera.position.x - SCREEN_WIDTH / 2
@@ -1459,7 +1534,15 @@ class GameView(arcade.View):
         if self.gui_camera is not None:
             self.gui_camera.use()
 
+        self.weather.draw_overlay(SCREEN_WIDTH, SCREEN_HEIGHT)
         self._draw_hud()
+
+        # Storm HUD indicator (below the blood moon one if both are up)
+        storm = self.weather.active
+        if storm is not None:
+            y = SCREEN_HEIGHT - (50 if self.blood_moon_active else 25)
+            draw_text(f"{storm.name.upper()}  {int(self.weather.remaining)}s", SCREEN_WIDTH / 2,
+                      y, storm.color, 18, anchor_x="center", anchor_y="center", bold=True)
 
         # Blood moon HUD indicator
         if self.blood_moon_active:
@@ -1514,8 +1597,21 @@ class GameView(arcade.View):
         left = int(view_left // spacing) * spacing
         bottom = int(view_bottom // spacing) * spacing
 
-        # Draw biome ground tint per cell
-        for gx in range(left, int(view_right) + spacing, spacing):
+        # Biome ground tint.  Biomes are rings, so if the nearest and farthest
+        # points of the view are in the same ring the whole view is: one rect.
+        near_x = min(max(0.0, view_left), view_right)
+        near_y = min(max(0.0, view_bottom), view_top)
+        far_x = view_right if abs(view_right) > abs(view_left) else view_left
+        far_y = view_top if abs(view_top) > abs(view_bottom) else view_bottom
+        near_biome, far_biome = biome_at(near_x, near_y), biome_at(far_x, far_y)
+        if near_biome is far_biome:
+            if near_biome.ground_tint[3] > 0:
+                arcade.draw_lrbt_rectangle_filled(view_left, view_right, view_bottom, view_top,
+                                                  near_biome.ground_tint)
+            cells = range(0)  # nothing left to tint per cell
+        else:
+            cells = range(left, int(view_right) + spacing, spacing)
+        for gx in cells:
             for gy in range(bottom, int(view_top) + spacing, spacing):
                 cx = gx + spacing / 2
                 cy = gy + spacing / 2
@@ -1551,11 +1647,11 @@ class GameView(arcade.View):
         vt = cam.position.y + SCREEN_HEIGHT / 2
 
         for hx, hy, hdef in get_visible_hazards(vl, vb, vr, vt):
-            arcade.draw_circle_filled(hx, hy, HAZARD_RADIUS, hdef.color)
+            arcade.draw_circle_filled(hx, hy, hdef.radius, hdef.color)
             # Inner detail
             inner_color = (hdef.color[0], hdef.color[1], hdef.color[2],
                            min(255, hdef.color[3] + 40))
-            arcade.draw_circle_filled(hx, hy, HAZARD_RADIUS * 0.5, inner_color)
+            arcade.draw_circle_filled(hx, hy, hdef.radius * 0.5, inner_color)
 
     def _landmark_view_rect(self) -> tuple:
         """(left, bottom, right, top) of the view, padded so labels don't pop in."""

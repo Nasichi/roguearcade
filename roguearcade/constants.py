@@ -7,7 +7,11 @@ SCREEN_TITLE = "Roguearcade"
 TARGET_FPS = 240  # update and draw rate cap
 
 # World
-WORLD_SIZE = 8000  # half-extent: world goes from -WORLD_SIZE to +WORLD_SIZE
+WORLD_RADIUS = 14000  # the world is a disc around the origin (biomes are rings)
+ICE_TRACTION = 2.5  # how fast velocity follows input on slippery ground (1/s)
+ERUPTION_BASE_DAMAGE = 14  # eruption blast damage, scaled like enemy damage
+VISION_OFF = 2500  # sight radius that counts as no darkness (larger than the screen)
+VISION_EASE = 1.5  # how fast the sight radius follows biome changes (1/s)
 TILE_SIZE = 64
 
 # Player
@@ -32,6 +36,9 @@ ENEMY_DESPAWN_DISTANCE = 1800  # keep well beyond the spawn ring
 
 # Difficulty scaling: per 1000 pixels from spawn
 DIFFICULTY_SCALE_DISTANCE = 1000
+# Past the lava, difficulty grows slower: the outer areas are harder through their rules
+DIFFICULTY_SOFTEN_START = 8000  # distance where softening starts
+DIFFICULTY_SOFTEN_FACTOR = 0.35  # difficulty per 1000 px beyond that
 DIFFICULTY_HP_SCALE = 2
 DIFFICULTY_DMG_SCALE = 2
 DIFFICULTY_XP_SCALE = 2

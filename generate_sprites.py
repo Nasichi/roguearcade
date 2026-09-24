@@ -9,6 +9,7 @@ dark outline and, for characters, a drop shadow.  So a sprite only has to
 describe its shapes and colors; the shading and outline stay consistent.
 """
 
+import math
 from pathlib import Path
 from PIL import Image, ImageDraw
 
@@ -842,6 +843,168 @@ def make_magma_titan():
     save(c.render(pal, flat="LCE", shadow=42), "magma_titan")
 
 
+# ── Outer areas: enemies (32×32) ─────────────────────────────────────
+
+def make_frost_wolf():
+    pal = {"F": (200, 220, 240), "H": (200, 220, 240), "D": (130, 160, 200), "L": (150, 175, 210),
+           "E": (90, 220, 255), "N": (40, 40, 60), "T": (240, 248, 255)}
+    c = Canvas()
+    c.rect((8, 21, 10, 27), "L")
+    c.rect((20, 21, 22, 27), "L")
+    c.poly([(3, 14), (0, 9), (2, 8), (6, 13)], "D")   # tail
+    c.ellipse((3, 11, 24, 24), "F")
+    c.poly([(6, 12), (10, 8), (14, 12), (18, 8), (22, 12)], "D")  # frosty ruff
+    c.rect((12, 21, 14, 27), "L")
+    c.rect((24, 20, 26, 27), "L")
+    c.ellipse((19, 9, 29, 19), "H")
+    c.poly([(21, 10), (22, 4), (25, 9)], "D")
+    c.poly([(25, 13), (31, 15), (31, 17), (25, 18)], "T")
+    c.px([(30, 15)], "N")
+    c.px([(24, 12), (25, 12)], "E")
+    save(c.render(pal, flat="ENT", shadow=24), "frost_wolf")
+
+
+def make_ice_golem():
+    pal = {"B": (150, 200, 235), "S": (190, 230, 255), "A": (140, 190, 230), "K": (40, 70, 120),
+           "E": (120, 255, 255)}
+    c = Canvas()
+    c.sym(2, [
+        "BBBB",                # 2 head
+        "BBBBB",               # 3
+        "BKEEB",               # 4
+        "BBBBB",               # 5
+        "S....BBBB",           # 6 shoulder crystals
+        "SS..BBBBBB",          # 7
+        "SSSBBBBBBBB",         # 8
+        "SSSBBBBBBBB",         # 9
+        "AAA.BBBBBBB",         # 10
+        "AAA.BBKBBBB",         # 11
+        "AAA.BBBKBBB",         # 12
+        "AAA.BBBBBBB",         # 13
+        "AAA.BBBBBBB",         # 14
+        "AAA..BBBBBB",         # 15
+        "AAAA.BBBBBB",         # 16
+        "AAAA.BBBBB.",         # 17
+        ".....BBB...",         # 18
+        ".....BBB...",         # 19
+        "....BBBB...",         # 20
+        "....BBBB...",         # 21
+        "...BBBBB...",         # 22
+    ])
+    c.line([(12, 12), (15, 16)], "K")
+    save(c.render(pal, flat="EK", shadow=22), "ice_golem")
+
+
+def make_shade():
+    pal = {"R": (60, 40, 90, 220), "K": (10, 6, 20, 245), "E": (220, 120, 255), "A": (50, 30, 80, 220)}
+    c = Canvas()
+    c.sym(2, [
+        "RRRR", "RRRRRR", "RRRKKKK", "RRKKKKK", "RKKEEKK", "RKKEEKK", "RKKKKKK", "RRKKKKK",
+        "RRRRKKK", "RRRRRRRR", "ARRRRRRRR", "AA.RRRRRRR", "AA.RRRRRRR", "A...RRRRRRR",
+        "....RRRRRRR", "...RRRRRRRR", "...RRR.RRRR", "..RRR...RRR", "..RR....RRR", "..R......RR",
+        ".........R.",
+    ])
+    save(c.render(pal, flat="EK", shadow=12), "shade")
+
+
+def make_void_caster():
+    pal = {"R": (110, 50, 160), "r": (150, 90, 210), "K": (20, 12, 30), "E": (255, 200, 255),
+           "O": (200, 120, 255), "o": (250, 220, 255), "S": (200, 180, 220)}
+    c = Canvas()
+    c.sym(6, [
+        "RRRR", "RRRRRR", "RRKKKK", "RKKEKK", "RKKKKK", "RRRKKK", "RRRRRRRR", "SSRRRRRRR",
+        "SS.RRrRRR", "...RRrRRR", "...RRrRRRR", "..RRRrRRRR", "..RRRrRRRR", "..RRRRRRRRR",
+        ".RRRRRRRRRR", ".RRRRRRRRRR", ".RRRRRRRRRR",
+    ])
+    c.ellipse((11, 0, 20, 7), "O")
+    c.ellipse((13, 2, 18, 5), "o")
+    save(c.render(pal, flat="EKOo", shadow=20), "void_caster")
+
+
+def make_abyssal_horror():
+    pal = {"B": (110, 24, 56), "b": (70, 12, 36), "M": (20, 4, 10), "T": (240, 236, 220),
+           "E": (255, 220, 60), "t": (150, 40, 80)}
+    c = Canvas()
+    for a, b in (((8, 20), (2, 28)), ((12, 24), (8, 30)), ((23, 24), (27, 30)), ((20, 22), (29, 27))):
+        c.line([a, b], "t", width=2)
+    c.ellipse((3, 3, 28, 26), "B")
+    c.ellipse((6, 10, 25, 24), "M")
+    c.sym(10, ["T.T.T.", "......", "......", "......", "......", ".T.T.T"])
+    c.px([(9, 6), (14, 4), (21, 6), (17, 5), (25, 9), (5, 9)], "E")
+    save(c.render(pal, flat="MTE", shadow=24), "abyssal_horror")
+
+
+def make_soul_reaper():
+    pal = dict(SKELETON_PALETTE, C=(40, 150, 130), c=(80, 220, 180), I=(170, 180, 200),
+               G=(80, 255, 200))
+    c = Canvas()
+    _skeleton(c)
+    c.sym(0, [
+        "CCCCC", "CCCCCCC", "CCCCCCCC", "CCCCCCCCC", "CC.......", "CC.......", "CC.......",
+        "CC.......", "CCC......", "CCCC.....", "CCCCC....", "CCCCCCCCC", "CCCCCCCCCC",
+    ])
+    c.px([(12, 6), (19, 6)], "G")
+    c.line([(27, 2), (27, 29)], "I", width=2)  # scythe, blade arcing over the hood
+    c.poly([(28, 1), (19, 0), (12, 3), (20, 2), (28, 4)], "I")
+    save(c.render(pal, flat="DrG", shadow=18), "soul_reaper")
+
+
+# ── Outer areas: bosses (48×48) ───────────────────────────────────────
+
+def make_frost_wyrm():
+    pal = {"B": (130, 190, 235), "S": (200, 235, 255), "W": (90, 140, 200), "H": (240, 250, 255),
+           "E": (60, 255, 255), "K": (20, 40, 70), "T": (250, 250, 255)}
+    c = Canvas(48, 48)
+    c.poly([(2, 12), (16, 22), (14, 34), (4, 28)], "W")        # wings
+    c.poly([(45, 12), (31, 22), (33, 34), (43, 28)], "W")
+    c.ellipse((12, 20, 35, 46), "B")
+    c.ellipse((17, 28, 30, 44), "S")
+    c.ellipse((13, 4, 34, 24), "B")
+    c.poly([(15, 8), (9, 0), (18, 5)], "H")
+    c.poly([(32, 8), (38, 0), (29, 5)], "H")
+    c.ellipse((17, 14, 30, 25), "S")
+    c.px([(18, 11), (19, 11), (28, 11), (29, 11), (18, 12), (29, 12)], "E")
+    c.rect((20, 21, 27, 22), "K")
+    c.px([(21, 21), (23, 21), (25, 21)], "T")
+    for x, y in ((24, 20), (19, 25), (29, 25)):
+        c.px([(x, y)], "H")
+    save(c.render(pal, flat="EKT", shadow=38), "frost_wyrm")
+
+
+def make_umbral_king():
+    pal = {"R": (60, 30, 100, 230), "r": (90, 50, 140, 230), "K": (8, 4, 16, 250),
+           "E": (230, 150, 255), "Y": (200, 170, 255), "O": (170, 90, 240)}
+    c = Canvas(48, 48)
+    c.poly([(10, 14), (37, 14), (46, 46), (1, 46)], "R")
+    c.poly([(16, 16), (31, 16), (36, 44), (11, 44)], "r")
+    c.ellipse((13, 4, 34, 24), "R")
+    c.ellipse((16, 8, 31, 22), "K")
+    c.px([(19, 13), (20, 13), (27, 13), (28, 13), (19, 14), (28, 14)], "E")
+    c.rect((15, 2, 32, 4), "Y")
+    c.px([(15, 0), (15, 1), (20, 0), (20, 1), (27, 0), (27, 1), (32, 0), (32, 1)], "Y")
+    c.ellipse((20, 27, 27, 34), "O")
+    save(c.render(pal, flat="KEO", shadow=40), "umbral_king")
+
+
+def make_the_devourer():
+    pal = {"B": (120, 20, 60), "b": (80, 10, 40), "M": (15, 2, 8), "T": (245, 240, 225),
+           "E": (255, 220, 60), "t": (160, 40, 90), "G": (255, 80, 110)}
+    c = Canvas(48, 48)
+    for i in range(8):
+        a = i * math.pi / 4 + 0.3
+        c.line([(24 + math.cos(a) * 16, 24 + math.sin(a) * 16),
+                (24 + math.cos(a) * 23, 24 + math.sin(a) * 23)], "t", width=3)
+    c.ellipse((4, 4, 43, 43), "B")
+    c.ellipse((11, 11, 36, 36), "M")
+    for i in range(12):
+        a = i * math.pi / 6
+        c.px([(round(23.5 + math.cos(a) * 11), round(23.5 + math.sin(a) * 11))], "T")
+    c.ellipse((20, 20, 27, 27), "G")
+    for x, y in ((12, 7), (22, 5), (33, 7), (39, 15), (7, 15), (40, 30), (6, 31)):
+        c.px([(x, y), (x + 1, y)], "E")
+    save(c.render(pal, flat="MTEG", shadow=40), "the_devourer")
+
+
 # Shared sword palette (swing sprite + inventory icon)
 SWORD_PALETTE = {
     "O": (28, 28, 40),      # outline
@@ -1462,6 +1625,15 @@ if __name__ == "__main__":
     make_brood_mother()
     make_bone_lord()
     make_magma_titan()
+    make_frost_wolf()
+    make_ice_golem()
+    make_shade()
+    make_void_caster()
+    make_abyssal_horror()
+    make_soul_reaper()
+    make_frost_wyrm()
+    make_umbral_king()
+    make_the_devourer()
     make_sword_blade()
     make_item_sword()
     make_item_helmet()

@@ -33,6 +33,7 @@ BUFF_DEFS: Dict[str, BuffDef] = {
         "Blessed", (120, 200, 255),
         [Effect("stat_mult", {"damage": 1.2}), Effect("regen", {"hp_per_sec": 3.0})],
     ),
+    "chilled": BuffDef("Chilled", (140, 210, 255), [Effect("stat_mult", {"speed": 0.65})]),
     "war_cry": BuffDef(
         "War Cry", (255, 90, 60), [Effect("stat_mult", {"damage": 1.3, "speed": 1.2})],
     ),

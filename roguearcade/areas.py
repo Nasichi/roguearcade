@@ -1,4 +1,4 @@
-"""Area effects: explosions, lingering ground patches and short visual beams.
+"""Area effects: explosions, eruptions, lingering ground patches and short visual beams.
 
 Enemies emit these from ``Enemy.update`` and player effects emit them through
 ``Player.emit``; ``GameView`` applies their damage and draws them.  The
@@ -123,3 +123,38 @@ class Beam:
         alpha = int(255 * (1 - self.elapsed / self.DURATION))
         arcade.draw_line(self.x1, self.y1, self.x2, self.y2, (*self.color, alpha), 3)
         arcade.draw_line(self.x1, self.y1, self.x2, self.y2, (255, 255, 255, alpha), 1)
+
+
+class Eruption:
+    """A telegraphed blast: a warning circle for ``delay`` seconds, then an Explosion.
+
+    GameView updates it and adds the explosion (hurting the player and
+    enemies) once ``explosion()`` returns one.
+    """
+
+    def __init__(self, x: float, y: float, radius: float, damage: float,
+                 delay: float = 1.2, color: Tuple[int, int, int] = (190, 60, 255)) -> None:
+        self.x = x
+        self.y = y
+        self.radius = radius
+        self.damage = damage
+        self.delay = delay
+        self.color = color
+        self.elapsed = 0.0
+        self.alive = True
+
+    def update(self, dt: float) -> None:
+        self.elapsed += dt
+
+    def explosion(self) -> Optional[Explosion]:
+        """The blast, once the delay is over (the eruption is then spent)."""
+        if not self.alive or self.elapsed < self.delay:
+            return None
+        self.alive = False
+        return Explosion(self.x, self.y, self.radius, self.damage, color=self.color)
+
+    def draw(self) -> None:
+        t = min(1.0, self.elapsed / self.delay)
+        arcade.draw_circle_filled(self.x, self.y, self.radius, (*self.color, int(30 + 60 * t)))
+        arcade.draw_circle_outline(self.x, self.y, self.radius, (*self.color, 220), 2)
+        arcade.draw_circle_filled(self.x, self.y, self.radius * t, (*self.color, 70))
