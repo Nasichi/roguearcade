@@ -26,9 +26,9 @@ import arcade
 from roguearcade.affixes import AFFIX_DEFS, AffixDef, roll_affixes
 from roguearcade.areas import Explosion, GroundPatch, TrailDef
 from roguearcade.behaviors import BEHAVIORS
+from roguearcade.sprites import get_sprite
 from roguearcade.status import ActiveStatus
 from roguearcade.constants import (
-    SPRITE_DIR,
     DIFFICULTY_DMG_SCALE,
     DIFFICULTY_HP_SCALE,
     DIFFICULTY_SCALE_DISTANCE,
@@ -134,7 +134,7 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
     "treasure_goblin": EnemyTemplate(
         name="Treasure Goblin",
         color=(255, 215, 0),
-        sprite_name="",
+        sprite_name="treasure_goblin",
         radius=22,
         base_health=60,
         base_damage=0,
@@ -282,23 +282,6 @@ class Projectile:
 # ---------------------------------------------------------------------------
 
 
-_texture_cache: Dict[str, arcade.Texture] = {}
-
-
-def _get_texture(sprite_name: str) -> Optional[arcade.Texture]:
-    if not sprite_name:
-        return None
-    if sprite_name not in _texture_cache:
-        import os
-
-        path = os.path.join(SPRITE_DIR, f"{sprite_name}.png")
-        if os.path.exists(path):
-            _texture_cache[sprite_name] = arcade.load_texture(path)
-        else:
-            _texture_cache[sprite_name] = None
-    return _texture_cache[sprite_name]
-
-
 _ALLY_TINT = arcade.types.Color(150, 255, 180)
 
 
@@ -322,7 +305,7 @@ class Enemy:
         self.speed = tmpl.speed
         self.color = tmpl.color
         self.name = tmpl.name
-        self.texture = _get_texture(tmpl.sprite_name)
+        self.texture = get_sprite(tmpl.sprite_name) if tmpl.sprite_name else None
         self.behavior = BEHAVIORS[tmpl.behavior]
         self.behavior_params = tmpl.behavior_params
         self.ai_state: Dict[str, Any] = {}  # per-enemy scratch state for the behavior
@@ -599,6 +582,16 @@ class Enemy:
     # Drawing
     # ------------------------------------------------------------------
 
+    def _sprite_rect(self) -> arcade.Rect:
+        size = self.radius * 2.5
+        return arcade.XYWH(self.x, self.y, size, size)
+
+    def _facing_texture(self) -> Optional[arcade.Texture]:
+        """Sprites are drawn facing right; mirror them while facing left."""
+        if math.cos(self.facing) < 0:
+            return get_sprite(self.template.sprite_name, flipped=True)
+        return self.texture
+
     def draw(self) -> None:
         alpha = 70 if self.untargetable else 255
         if self.ally:
@@ -614,9 +607,8 @@ class Enemy:
             )
 
         if self.texture is not None:
-            size = self.radius * 2.5
             arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, size, size), alpha=alpha
+                self._facing_texture(), self._sprite_rect(), alpha=alpha, pixelated=True
             )
         else:
             arcade.draw_circle_filled(self.x, self.y, self.radius, (*self.color, alpha))
@@ -669,10 +661,9 @@ class Enemy:
         """Allies: ghostly green body with a lifetime bar."""
         arcade.draw_circle_filled(self.x, self.y, self.radius + 6, (80, 255, 140, 60))
         if self.texture is not None:
-            size = self.radius * 2.5
             arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, size, size),
-                color=_ALLY_TINT, alpha=200,
+                self._facing_texture(), self._sprite_rect(),
+                color=_ALLY_TINT, alpha=200, pixelated=True,
             )
         else:
             arcade.draw_circle_filled(self.x, self.y, self.radius, (120, 255, 160, 200))

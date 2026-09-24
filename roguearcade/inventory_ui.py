@@ -104,7 +104,7 @@ def _icon(item_slot: str, x: float, y: float, size: float, glow=None) -> None:
         arcade.draw_circle_filled(x, y, size * 0.55, (*glow[:3], 55))
     tex = item_sprite(item_slot)
     if tex is not None:
-        arcade.draw_texture_rect(tex, arcade.XYWH(x, y, size, size))
+        arcade.draw_texture_rect(tex, arcade.XYWH(x, y, size, size), pixelated=True)
 
 
 def item_effect_entries(item: Item) -> List[Tuple[str, Tuple[int, int, int]]]:

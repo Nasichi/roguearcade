@@ -5,8 +5,6 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import os
-
 import arcade
 
 from roguearcade.constants import (
@@ -30,13 +28,13 @@ from roguearcade.constants import (
     SLOT_RING2,
     SLOT_SHOULDERPADS,
     SLOT_SWORD,
-    SPRITE_DIR,
 )
 from roguearcade.buffs import ActiveBuff
 from roguearcade.consumables import CONSUMABLE_DEFS
 from roguearcade.perks import PERK_DEFS, xp_to_next_level
 from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
+from roguearcade.sprites import equip_sprite, get_sprite
 from roguearcade.effects import (
     DamagedEvent,
     Effect,
@@ -53,34 +51,13 @@ if TYPE_CHECKING:
     from roguearcade.enemies import Enemy
 
 
-# Item texture cache for equipment overlay
-_equip_texture_cache: dict = {}
-
-
-def _get_equip_texture(slot: str) -> Optional[arcade.Texture]:
-    """Load item sprite for a slot (cached)."""
-    if slot not in _equip_texture_cache:
-        path = os.path.join(SPRITE_DIR, f"item_{slot}.png")
-        if os.path.exists(path):
-            _equip_texture_cache[slot] = arcade.load_texture(path)
-        else:
-            _equip_texture_cache[slot] = None
-    return _equip_texture_cache[slot]
-
-
-# Position offsets for equipment slots relative to player center (x_off, y_off, size)
-_EQUIP_OFFSETS = {
-    SLOT_HELMET: (0, 20, 28),
-    SLOT_ARMOR: (0, 0, 32),
-    SLOT_SHOULDERPADS: (0, 10, 28),
-    SLOT_CLOAK: (0, -4, 28),
-    SLOT_BELT: (0, -10, 20),
-    SLOT_LEGS: (0, -20, 24),
-    SLOT_FEET: (0, -30, 20),
-    SLOT_RING: (16, -6, 16),
-    SLOT_RING2: (-16, -6, 16),
-    SLOT_NECKLACE: (0, 12, 16),
-}
+# Equipment overlays (equip_<slot>.png) share the player sprite's grid, so they
+# are drawn over the body in the same rect.  The cloak goes behind the body.
+_EQUIP_BEHIND = (SLOT_CLOAK,)
+_EQUIP_FRONT = (
+    SLOT_LEGS, SLOT_FEET, SLOT_ARMOR, SLOT_BELT, SLOT_NECKLACE,
+    SLOT_SHOULDERPADS, SLOT_HELMET, SLOT_RING, SLOT_RING2,
+)
 
 
 class Player:
@@ -135,10 +112,7 @@ class Player:
         self.hotbar: List[Optional[List[Any]]] = [None] * HOTBAR_SLOTS
 
         # Sprite
-        self.texture: arcade.Texture | None = None
-        path = os.path.join(SPRITE_DIR, "player.png")
-        if os.path.exists(path):
-            self.texture = arcade.load_texture(path)
+        self.texture: arcade.Texture | None = get_sprite("player")
 
     # ------------------------------------------------------------------
     # Derived stats
@@ -382,19 +356,15 @@ class Player:
         is_flash = self.invincible_timer > 0 and int(self.invincible_timer * 10) % 2 == 0
 
         if self.texture is not None:
-            size = self.radius * 2.5
             if is_flash:
                 # Draw white flash by drawing a white circle behind
                 arcade.draw_circle_filled(self.x, self.y, self.radius, (255, 255, 255, 120))
-            arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, size, size)
-            )
+            self._draw_equipment(_EQUIP_BEHIND)
+            arcade.draw_texture_rect(self.texture, self._sprite_rect(), pixelated=True)
+            self._draw_equipment(_EQUIP_FRONT)
         else:
             color = (255, 255, 255) if is_flash else PLAYER_COLOR
             arcade.draw_circle_filled(self.x, self.y, self.radius, color)
-
-        # Draw equipped items on player model
-        self._draw_equipment()
 
         # One ring per active buff, in the buff's color
         for i, buff in enumerate(self.buffs.values()):
@@ -406,24 +376,19 @@ class Player:
         if self.attack is not None:
             self.attack.draw()
 
-    def _draw_equipment(self) -> None:
-        """Draw equipped item sprites overlaid on the player."""
-        for slot, offsets in _EQUIP_OFFSETS.items():
-            item = self.equipment.get(slot)
-            if item is None:
+    def _sprite_rect(self) -> arcade.Rect:
+        size = self.radius * 2.5
+        return arcade.XYWH(self.x, self.y, size, size)
+
+    def _draw_equipment(self, slots) -> None:
+        """Draw the overlays of the equipped items in ``slots`` on the player model."""
+        rect = self._sprite_rect()
+        for slot in slots:
+            if self.equipment.get(slot) is None:
                 continue
-            x_off, y_off, sz = offsets
-            tex = _get_equip_texture(item.slot)
+            tex = equip_sprite(slot)
             if tex is not None:
-                # Draw with rarity-tinted glow behind
-                rcolor = item.rarity_color
-                arcade.draw_circle_filled(
-                    self.x + x_off, self.y + y_off, sz * 0.4,
-                    (*rcolor, 60)
-                )
-                arcade.draw_texture_rect(
-                    tex, arcade.XYWH(self.x + x_off, self.y + y_off, sz, sz)
-                )
+                arcade.draw_texture_rect(tex, rect, pixelated=True)
 
     def draw_health_bar(self) -> None:
         """Draw health bar above player."""

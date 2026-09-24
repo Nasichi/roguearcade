@@ -1746,7 +1746,7 @@ class GameView(arcade.View):
             cx, cy = x + size / 2, bottom + size / 2
             tex = get_sprite(cdef.sprite_name)
             if tex is not None:
-                arcade.draw_texture_rect(tex, arcade.XYWH(cx, cy, 40, 40))
+                arcade.draw_texture_rect(tex, arcade.XYWH(cx, cy, 40, 40), pixelated=True)
             else:
                 arcade.draw_circle_filled(cx, cy, 14, cdef.color)
             arcade.draw_text(f"x{slot[1]}", x + size - 4, bottom + 4, arcade.color.WHITE, 11,
@@ -1988,7 +1988,7 @@ class _ItemDrop:
 
         if self.texture is not None:
             arcade.draw_texture_rect(
-                self.texture, arcade.XYWH(self.x, self.y, 48, 48)
+                self.texture, arcade.XYWH(self.x, self.y, 48, 48), pixelated=True
             )
         else:
             color = SLOT_COLORS.get(self.item.slot, (200, 200, 200))
@@ -2020,7 +2020,9 @@ class _ConsumableDrop:
         color = CONSUMABLE_DEFS[self.consumable_id].color
         arcade.draw_circle_filled(self.x, self.y, 18, (*color, 50))
         if self.texture is not None:
-            arcade.draw_texture_rect(self.texture, arcade.XYWH(self.x, self.y, 32, 32))
+            arcade.draw_texture_rect(
+                self.texture, arcade.XYWH(self.x, self.y, 32, 32), pixelated=True
+            )
         else:
             arcade.draw_circle_filled(self.x, self.y, 10, color)
 

@@ -22,6 +22,8 @@ conda run -n roguearcade python generate_sprites.py
 
 Outputs PNG files to `assets/sprites/`. Each sprite is drawn in code by a `make_<name>()` function. To add a sprite, write a new function and call it from the `__main__` block.
 
+Characters, enemies and items are drawn on a `Canvas`: a grid of one-character palette keys filled with shapes (`rect`, `ellipse`, `poly`, `line`, `px`), stamped rows (`stamp`) or symmetric half rows (`sym`, which mirrors around the center). The key `_` erases. `Canvas.render(palette, flat=..., shadow=...)` colors the keys, shades each region with light from the top left, adds the dark outline and, for characters, a drop shadow. Keys listed in `flat` (eyes, gems, glows) skip shading. The two sword sprites are hand-authored with `_from_rows` and are left as they are.
+
 ## Architecture
 
 Roguearcade is a top-down roguelike action game built with the Python `arcade` library. The world is infinite (clamped to ±8000), centered on the origin, with difficulty scaling by distance.
@@ -86,12 +88,13 @@ World events (blood moon, treasure goblin, merchant, portal) are managed by time
 
 ### Sprite system
 
-Sprites live in `assets/sprites/`. Textures are lazy-loaded and cached at the module level (`_texture_cache` dicts). Everything falls back to colored circles if sprites are missing.
+Sprites live in `assets/sprites/` and load through `sprites.get_sprite()` (cached; `flipped=True` gives the mirrored texture). Everything falls back to colored circles if sprites are missing. Draw sprites with `pixelated=True` so the pixel art stays crisp.
 
 File names follow these conventions:
-- Enemies: `<sprite_name>.png`, set per `EnemyTemplate`.
+- Enemies: `<sprite_name>.png`, set per `EnemyTemplate`. Drawn facing right; `Enemy.draw` mirrors the sprite while the enemy faces left.
 - Player: `player.png`.
-- Items (drops and the equipment overlay): `item_<item slot type>.png`, shared by every item of that type, uniques included.
+- Equipment on the player: `equip_<equipment slot>.png` (`ring` and `ring2` are separate, one per hand). Each overlay uses the same 32×32 grid as `player.png` and is drawn in the same rect. The cloak is drawn behind the body and everything else in front (`_EQUIP_BEHIND` / `_EQUIP_FRONT` in `player.py`).
+- Items (drops and UI icons): `item_<item slot type>.png`, shared by every item of that type, uniques included.
 - Consumables: `ConsumableDef.sprite_name`.
 - Sword swing: `sword_blade.png`, drawn tip-up. `SwordAttack.draw` rotates it to the swing's leading edge and scales it uniformly so its length equals the reach (keep it pixelated; arcade rotates textures clockwise).
 - Landmarks: `landmark_<type>.png`. These are generated, but the game doesn't load them yet. Landmarks are drawn with shapes in `_draw_landmarks`.
