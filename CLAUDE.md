@@ -38,7 +38,7 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 
 ### Core loop
 
-`run.py` → creates `arcade.Window` → shows `MenuView` → on start shows `GameView` → on death shows `DeathView`.
+`run.py` → creates `arcade.Window` → shows `MenuView` → on start shows `GameView` → on death shows `DeathView` (→ `SwordUpgradeView` and back).
 
 The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call OpenGL error checking (`pyglet.options.debug_gl`), which otherwise costs a large share of each frame. All timing must use `dt`, never per-frame counts. `on_draw` skips enemies and allies outside the camera view (`Enemy.visual_radius`).
 
@@ -46,7 +46,8 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 ### Module responsibilities
 
-- **`views.py`** — All three views (Menu, Game, Death) plus the sword upgrade menu and HUD drawing. Contains game loop, input handling, item drop/pickup logic, world event orchestration. This is the largest file; put new UI in its own module (like `inventory_ui.py`) rather than growing it.
+- **`views.py`** — All three views (Menu, Game, Death) plus HUD drawing. Contains game loop, input handling, item drop/pickup logic, world event orchestration. This is the largest file; put new UI in its own module (like `inventory_ui.py`) rather than growing it.
+- **`sword_view.py`** / **`sword_ui.py`** — The sword upgrade screen (`SwordUpgradeView`, input and buying) and its drawing (`draw_sword_menu`). It is only reachable from the death screen and spends the `DeathView`'s unspent XP.
 - **`inventory_ui.py`** — Pure drawing for the TAB inventory (slot list / item details / character sheet), the item swap prompt, and the upgrade arrows above items on the ground. Input for these stays in `GameView`.
 - **`comparison.py`** — `compare_item()` / `best_comparison()`: what equipping an item would do to the player's derived stats (`Player.stat_snapshot()`), including set tiers and curses, plus benefits and drawbacks gained or lost and an upgrade/downgrade/mixed verdict. The swap prompt, pickup notification, inventory upgrade preview and ground arrows all use it.
 - **`buttons.py`** — Immediate-mode clickable UI. While drawing, UI code calls `draw_button` / `draw_hover_frame`, which register a screen rect and an action tuple on a `ClickMap`. `GameView._on_click()` maps actions to the same methods the keyboard shortcuts call. Every clickable thing in the game goes through this, so new buttons must too. Overlays call `clicks.add_modal()` first so clicks don't fall through to the HUD, and clicks on a button never swing the sword.
@@ -101,11 +102,11 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 **XP and levels**: always grant XP through `GameView.gain_xp()`. It adds spendable `player.xp` and also advances the in-run level (`Player.add_level_xp`), so spending XP never loses levels. Level XP is divided by the distance XP multiplier, so level-up pacing is the same at any distance. Tune it with `LEVEL_BASE_XP` / `LEVEL_XP_GROWTH`. Each level-up queues a pick-1-of-3 card overlay (`level_choices`: perks and abilities), which pauses the game and opens once no other overlay is up. While an ability slot is free, at least one card is an ability.
 
-**Upgrades**: items and sword stats are leveled with spendable XP, one level at a time or `BULK_UPGRADE_LEVELS` (10) at once (the second button, or SHIFT+ENTER). A bulk upgrade only happens if the XP covers all of its levels; `Item.upgrade_cost(levels)` / `SwordUpgrades.stat_upgrade_cost(name, levels)` give the total.
+**Upgrades**: items (during the run) and sword stats (only after death) are leveled with spendable XP, one level at a time or `BULK_UPGRADE_LEVELS` (10) at once (the second button, or SHIFT+ENTER). A bulk upgrade only happens if the XP covers all of its levels; `Item.upgrade_cost(levels)` / `SwordUpgrades.stat_upgrade_cost(name, levels)` give the total.
 
-**Persistence**: Only `SwordUpgrades` survive death (saved to `save.json`). All equipment is lost on death. XP resets each run. `save.json` is gitignored (`*.json`). Delete it to reset progress. `load_sword()` migrates the old single-level save format, and `SwordUpgrades.from_dict` turns the old `skills` list into rank 1 of each skill.
+**Persistence**: Only `SwordUpgrades` survive death (saved to `save.json`). All equipment is lost on death. The sword can only be upgraded after death: `GameView._on_death` hands the run's unspent `player.xp` to `DeathView`, whose "Upgrade Sword" option opens `SwordUpgradeView` (each purchase is saved right away). XP still unspent when the player leaves the death screen is lost, so spending XP on items during a run competes with the sword. `save.json` is gitignored (`*.json`). Delete it to reset progress. `load_sword()` migrates the old single-level save format, and `SwordUpgrades.from_dict` turns the old `skills` list into rank 1 of each skill.
 
-**Sword skills**: `SWORD_SKILL_DEFS` in `items.py` is a small persistent tree. Each skill has an effect id, per-rank params (`rank_params`, so the max rank is its length), a cost that multiplies per rank, and an optional parent (`requires`) that must be at least rank 1. `SwordUpgrades.skill_ranks` holds the ranks. `sword_ui.py` draws the menu; `menu_entries()` lists each child right after its parent.
+**Sword skills**: `SWORD_SKILL_DEFS` in `items.py` is a small persistent tree. Each skill has an effect id, per-rank params (`rank_params`, so the max rank is its length), a cost that multiplies per rank, and an optional parent (`requires`) that must be at least rank 1. `SwordUpgrades.skill_ranks` holds the ranks. `sword_ui.py` draws the menu (`SwordUpgradeView` shows it after death); `menu_entries()` lists each child right after its parent.
 
 ### World events system
 

@@ -79,7 +79,7 @@ from roguearcade.landmarks import (
     raise_rarity,
     reroll_enchantment,
 )
-from roguearcade.sword_ui import draw_sword_menu, menu_entries as sword_menu_entries
+from roguearcade.sword_view import SwordUpgradeView
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
@@ -104,7 +104,7 @@ from roguearcade.items import (
     roll_rarity,
     roll_unique,
 )
-from roguearcade.persistence import load_sword, save_sword
+from roguearcade.persistence import load_sword
 from roguearcade.player import Player
 
 
@@ -199,10 +199,16 @@ class MenuView(_OptionMenuView):
 
 
 class DeathView(_OptionMenuView):
-    options = ["Restart", "Main Menu", "Quit"]
+    """Run summary.  The sword is only upgraded here, with the XP the run left
+    unspent; whatever is still unspent is lost when the player leaves."""
 
-    def __init__(self, xp_earned: int, enemies_killed: int) -> None:
+    options = ["Upgrade Sword", "Restart", "Main Menu", "Quit"]
+
+    def __init__(self, sword_upgrades: SwordUpgrades, xp: int, xp_earned: int,
+                 enemies_killed: int) -> None:
         super().__init__()
+        self.sword_upgrades = sword_upgrades
+        self.xp = xp  # unspent XP, spent by SwordUpgradeView
         self.xp_earned = xp_earned
         self.enemies_killed = enemies_killed
 
@@ -217,7 +223,7 @@ class DeathView(_OptionMenuView):
         draw_text(
             "YOU DIED",
             cx,
-            cy + 140,
+            cy + 190,
             (220, 40, 40),
             52,
             anchor_x="center",
@@ -227,18 +233,29 @@ class DeathView(_OptionMenuView):
         draw_text(
             f"Enemies killed: {self.enemies_killed}    XP earned: {self.xp_earned}",
             cx,
-            cy + 70,
+            cy + 120,
             arcade.color.WHITE,
             20,
             anchor_x="center",
             anchor_y="center",
         )
-        self._draw_options(cx, cy + 20)
+        draw_text(
+            f"Unspent XP: {self.xp}  (upgrade the sword now, it is lost when you leave)",
+            cx,
+            cy + 85,
+            arcade.color.YELLOW,
+            16,
+            anchor_x="center",
+            anchor_y="center",
+        )
+        self._draw_options(cx, cy + 40)
 
     def _activate(self, index: int) -> None:
         if index == 0:
-            self.window.show_view(GameView())
+            self.window.show_view(SwordUpgradeView(self))
         elif index == 1:
+            self.window.show_view(GameView())
+        elif index == 2:
             self.window.show_view(MenuView())
         else:
             arcade.exit()
@@ -297,9 +314,6 @@ class GameView(arcade.View):
         # Upgrade menu state
         self.upgrade_open = False
         self.upgrade_selected = 0
-        # Sword sub-menu state
-        self.sword_submenu_open = False
-        self.sword_submenu_selected = 0
 
         # Level-up cards (overlay is open while level_choices is non-empty):
         # (PERK, perk id) or (ABILITY, ability id), see perks.roll_level_choices
@@ -432,10 +446,7 @@ class GameView(arcade.View):
                 self.pending_swap = None
                 return
             if self.upgrade_open:
-                if self.sword_submenu_open:
-                    self.sword_submenu_open = False
-                else:
-                    self.upgrade_open = False
+                self.upgrade_open = False
                 return
         if self.upgrade_open or self.pending_swap is not None or self.forge is not None:
             return
@@ -459,47 +470,17 @@ class GameView(arcade.View):
     # Upgrade menu input
     # ------------------------------------------------------------------
 
-    def _sword_submenu_entries(self):
-        """('stat', name) and ('skill', id) rows of the sword menu, in display order."""
-        return sword_menu_entries()
-
     def _handle_upgrade_input(self, key: int, modifiers: int = 0) -> None:
         # ENTER buys one level, SHIFT+ENTER buys BULK_UPGRADE_LEVELS
         levels = BULK_UPGRADE_LEVELS if modifiers & keys.MOD_SHIFT else 1
-        if self.sword_submenu_open:
-            self._handle_sword_submenu_input(key, levels)
-            return
-
-        # Inventory: one row per equipment slot (sword row opens the sword menu)
+        # Inventory: one row per equipment slot
         total = len(EQUIPMENT_SLOTS)
         if key in (keys.UP, keys.W):
             self.upgrade_selected = (self.upgrade_selected - 1) % total
         elif key in (keys.DOWN, keys.S):
             self.upgrade_selected = (self.upgrade_selected + 1) % total
         elif key in (keys.RETURN, keys.SPACE):
-            slot = EQUIPMENT_SLOTS[self.upgrade_selected]
-            if slot == SLOT_SWORD:
-                self._open_sword_menu()
-            else:
-                self._upgrade_item(slot, levels)
-
-    def _handle_sword_submenu_input(self, key: int, levels: int = 1) -> None:
-        entries = self._sword_submenu_entries()
-        if not entries:
-            return
-
-        if key in (keys.UP, keys.W):
-            self.sword_submenu_selected = (
-                (self.sword_submenu_selected - 1) % len(entries)
-            )
-        elif key in (keys.DOWN, keys.S):
-            self.sword_submenu_selected = (
-                (self.sword_submenu_selected + 1) % len(entries)
-            )
-        elif key in (keys.ESCAPE, keys.BACKSPACE):
-            self.sword_submenu_open = False
-        elif key in (keys.RETURN, keys.SPACE):
-            self._buy_sword_entry(self.sword_submenu_selected, levels)
+            self._upgrade_item(EQUIPMENT_SLOTS[self.upgrade_selected], levels)
 
     def _handle_forge_input(self, key: int) -> None:
         n = len(forge_items(self.player))
@@ -560,25 +541,13 @@ class GameView(arcade.View):
         elif kind == "use_hotbar":
             self._use_hotbar(*args)
         elif kind == "inv_row":
-            # Clicking an item upgrades it; the sword row opens the sword menu
+            # Clicking an item upgrades it (the sword is upgraded after death)
             self.upgrade_selected = args[0]
-            slot = EQUIPMENT_SLOTS[args[0]]
-            if slot == SLOT_SWORD:
-                self._open_sword_menu()
-            else:
-                self._upgrade_item(slot)
+            self._upgrade_item(EQUIPMENT_SLOTS[args[0]])
         elif kind == "inv_upgrade":
             self._upgrade_item(*args)
         elif kind == "inv_close":
             self.upgrade_open = False
-            self.sword_submenu_open = False
-        elif kind == "open_sword":
-            self._open_sword_menu()
-        elif kind == "sword_buy":
-            self.sword_submenu_selected = args[0]
-            self._buy_sword_entry(*args)
-        elif kind == "sword_back":
-            self.sword_submenu_open = False
         elif kind == "swap" and self.pending_swap is not None:
             self._swap_choice(*args)
         elif kind == "level_choice" and self.level_choices:
@@ -592,14 +561,12 @@ class GameView(arcade.View):
 
     def _toggle_inventory(self) -> None:
         self.upgrade_open = not self.upgrade_open
-        self.sword_submenu_open = False
-
-    def _open_sword_menu(self) -> None:
-        self.sword_submenu_open = True
-        self.sword_submenu_selected = 0
 
     def _upgrade_item(self, slot: str, levels: int = 1) -> None:
         """Buy *levels* item levels at once, if the XP covers all of them."""
+        if slot == SLOT_SWORD:
+            self.notify("The sword can only be upgraded after death")
+            return
         item = self.equipment.get(slot)
         if item is None:
             return
@@ -607,26 +574,6 @@ class GameView(arcade.View):
         if self.player.xp >= cost:
             self.player.xp -= cost
             item.level_up(levels)
-
-    def _buy_sword_entry(self, index: int, levels: int = 1) -> None:
-        """Upgrade a sword stat by *levels* levels, or buy a skill (entry of the sword menu)."""
-        entries = self._sword_submenu_entries()
-        if not 0 <= index < len(entries):
-            return
-        kind, entry_id = entries[index]
-        su = self.sword_upgrades
-        if kind == "stat":
-            cost = su.stat_upgrade_cost(entry_id, levels)
-            if self.player.xp >= cost:
-                self.player.xp -= cost
-                su.upgrade_stat(entry_id, levels)
-                save_sword(su)
-        elif kind == "skill" and su.can_buy(entry_id):
-            cost = su.next_cost(entry_id)
-            if self.player.xp >= cost:
-                self.player.xp -= cost
-                su.buy_rank(entry_id)
-                save_sword(su)
 
     def _swap_choice(self, choice: str) -> None:
         """equip / leave / salvage the pending item, or compare another slot."""
@@ -1183,12 +1130,11 @@ class GameView(arcade.View):
         self.item_drops.append(_ItemDrop(enemy.x, enemy.y, item))
 
     def _on_death(self) -> None:
-        # Save sword upgrades (persistent)
-        save_sword(self.sword_upgrades)
         # Clear non-sword items
         self.equipment.clear_non_sword()
-        # Show death screen
-        self.window.show_view(DeathView(self.total_xp_earned, self.enemies_killed))
+        # Death screen: unspent XP can go into the sword there, and is lost after
+        self.window.show_view(DeathView(self.sword_upgrades, self.player.xp,
+                                        self.total_xp_earned, self.enemies_killed))
 
     def _check_landmarks(self) -> None:
         """Trigger a landmark when the player steps onto it (again, after leaving)."""
@@ -1865,16 +1811,8 @@ class GameView(arcade.View):
             )
 
     def _draw_upgrade_menu(self) -> None:
-        """Inventory screen, or the sword upgrade sub-menu."""
-        if not self.sword_submenu_open:
-            draw_inventory(self.player, self.upgrade_selected, self.clicks)
-            return
-        arcade.draw_lrbt_rectangle_filled(
-            100, SCREEN_WIDTH - 100, 80, SCREEN_HEIGHT - 80, (20, 20, 30, 230),
-        )
-        self.clicks.add_modal()
-        draw_sword_menu(self.player, self.sword_submenu_selected, self.clicks,
-                        SCREEN_WIDTH / 2, SCREEN_HEIGHT - 120)
+        """Inventory screen."""
+        draw_inventory(self.player, self.upgrade_selected, self.clicks)
 
     def _draw_swap_prompt(self) -> None:
         drop = self.pending_swap

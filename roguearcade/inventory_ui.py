@@ -182,8 +182,8 @@ def _draw_slot_list(player: "Player", selected: int, left: float, right: float,
             _text("Sword", name_x, mid - 14, TEXT, 16)
             lv = " ".join(f"{SWORD_STAT_DEFS[s].display_name[0]}{su.stat_levels.get(s, 1)}"
                           for s in SWORD_STAT_DEFS)
-            _text("Click to open upgrades" if hover else lv, right - 18, mid - 5,
-                  ACCENT if hover else TEXT_DIM, 13, anchor_x="right")
+            _text("Upgraded after death" if hover else lv, right - 18, mid - 5,
+                  TEXT_DIM, 13, anchor_x="right")
             continue
         if item is None:
             _text("— empty —", name_x, mid - 14, TEXT_FAINT, 15)
@@ -218,8 +218,8 @@ def _draw_details(player: "Player", slot: str, left: float, right: float,
 
     if slot == SLOT_SWORD:
         _draw_sword_details(player, x, width, bottom, top)
-        draw_button(clicks, x, right - 20, bottom + 16, bottom + 56,
-                    "Open sword upgrades  [ENTER]", ("open_sword",), accent=ACCENT)
+        _wrapped("The sword is upgraded after death, with the XP you leave unspent.",
+                 x, bottom + 50, width, TEXT_DIM, 13)
         return
     if item is None:
         _heading(slot_label(slot), x, top - 24)
@@ -307,7 +307,7 @@ def _draw_sword_details(player: "Player", x: float, width: float,
     y -= 22
     owned = [(sid, sdef) for sid, sdef in SWORD_SKILL_DEFS.items() if su.rank(sid)]
     if not owned:
-        _text("None yet — buy skills in the sword menu", x, y, TEXT_FAINT, 13)
+        _text("None yet — buy skills after death", x, y, TEXT_FAINT, 13)
     for sid, sdef in owned:
         rank = su.rank(sid)
         _text(sdef.name, x, y, GOOD, 14)

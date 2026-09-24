@@ -45,17 +45,16 @@
   - **Elite Hunt**: a marked elite with a bounty and an edge-of-screen arrow.
 
 ## Tier 3: bigger features
-- **Win condition**: killing The Devourer opens a **Heart of the World** at the rim; reaching it shows a victory screen with run stats (pairs with *Run records* below).
-- **Ascension levels**: a victory unlocks Ascension 1-10. Each level adds a rule (more elites, an extra affix, -25% healing, bosses enrage earlier) and is saved with the sword.
+The game is endless: no win condition, and the difficulty scaling stays as it is.
+- **Ascension levels**: killing The Devourer unlocks Ascension 1-10, an optional harder mode for the next run. Each level adds a rule (more elites, an extra affix, -25% healing, bosses enrage earlier) and is saved with the sword.
 - **Starting classes**: a `CLASS_DEFS` registry picked in the menu. Each class starts with one ability and one perk (Knight: War Cry + Toughness, Pyromancer: Fireball + Kindling, Necromancer: Bone Army + Necromancy). Killing bosses unlocks more classes.
 - **More uniques**: about 2 per biome (16 total instead of 8), most of them ability-modifying once `ability_mod` exists.
 
 # From the September 2026 review (not picked yet)
-- **Progression rebalance**: sword damage grows linearly (+3/level at level^1.4 cost) while enemy HP doubles every 1000 px, so the graveyard and lava are effectively out of reach (a lava skeleton has ~7,200 HP). Make sword damage compound (e.g. +6%/level), soften `DIFFICULTY_HP_SCALE` (~1.7), and give rarer items % damage.
 - **Game feel pack**: floating damage numbers, hit flash, knockback on every hit, screen shake on big hits and explosions, death puffs.
 - **Pause and settings**: ESC pause overlay (resume, settings, quit to menu); volume, auto-salvage toggle and FPS cap saved to `settings.json`.
 - **Navigation**: minimap corner and edge-of-screen arrows to the nearest landmarks, the portal, the treasure goblin and the active boss.
-- **Run records**: best distance, kills, level, time and bosses killed, saved with the sword; a run summary on the death screen and records in the main menu.
+- **Run records**: best distance, kills, level, time and bosses killed, saved with the sword; a run summary on the death screen (next to the sword upgrades) and records in the main menu.
 - **Tech**: a pytest suite from the headless test scripts, split `views.py` (world events into their own module), and batched enemy rendering (SpriteList) to hold 240 FPS with 100 enemies on screen. This matters most in the outer areas: many elites (glow, aura, label) and fast enemies crowding the player drop the Abyss to ~90 FPS with 70 enemies on screen.
 
 # Other (not picked yet)
