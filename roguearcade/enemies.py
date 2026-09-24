@@ -582,6 +582,11 @@ class Enemy:
     # Drawing
     # ------------------------------------------------------------------
 
+    @property
+    def visual_radius(self) -> float:
+        """How far from its center the enemy draws anything (bars, labels, auras)."""
+        return max([self.radius * 2] + [a.aura_radius for a in self.affixes])
+
     def _sprite_rect(self) -> arcade.Rect:
         size = self.radius * 2.5
         return arcade.XYWH(self.x, self.y, size, size)

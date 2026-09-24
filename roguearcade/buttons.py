@@ -17,6 +17,7 @@ from typing import Any, List, Optional, Tuple
 import arcade
 
 from roguearcade.constants import SCREEN_HEIGHT, SCREEN_WIDTH
+from roguearcade.ui_text import draw_text
 
 Action = Tuple[Any, ...]
 NOOP: Action = ("noop",)
@@ -80,7 +81,7 @@ def draw_button(
         text = accent or _TEXT
     arcade.draw_lrbt_rectangle_filled(left, right, bottom, top, fill)
     arcade.draw_lrbt_rectangle_outline(left, right, bottom, top, edge, 2)
-    arcade.draw_text(label, (left + right) / 2, (bottom + top) / 2, text, size,
+    draw_text(label, (left + right) / 2, (bottom + top) / 2, text, size,
                      anchor_x="center", anchor_y="center")
     if enabled:
         clicks.add(left, right, bottom, top, action)

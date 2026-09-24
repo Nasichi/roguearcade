@@ -61,6 +61,7 @@ from roguearcade.inventory_ui import (
     slot_label,
 )
 from roguearcade.sprites import get_sprite, item_sprite
+from roguearcade.ui_text import draw_text
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
@@ -149,7 +150,7 @@ class MenuView(_OptionMenuView):
         cx = SCREEN_WIDTH / 2
         cy = SCREEN_HEIGHT / 2
 
-        arcade.draw_text(
+        draw_text(
             "ROGUEARCADE",
             cx,
             cy + 120,
@@ -160,7 +161,7 @@ class MenuView(_OptionMenuView):
             font_name="Kenney Future",
         )
         self._draw_options(cx, cy + 30)
-        arcade.draw_text(
+        draw_text(
             "Click an option, or use UP/DOWN and ENTER",
             cx,
             60,
@@ -197,7 +198,7 @@ class DeathView(_OptionMenuView):
         cx = SCREEN_WIDTH / 2
         cy = SCREEN_HEIGHT / 2
 
-        arcade.draw_text(
+        draw_text(
             "YOU DIED",
             cx,
             cy + 140,
@@ -207,7 +208,7 @@ class DeathView(_OptionMenuView):
             anchor_y="center",
         )
 
-        arcade.draw_text(
+        draw_text(
             f"Enemies killed: {self.enemies_killed}    XP earned: {self.xp_earned}",
             cx,
             cy + 70,
@@ -230,6 +231,12 @@ class DeathView(_OptionMenuView):
 # ======================================================================
 # Game View
 # ======================================================================
+
+
+def _in_view(view: tuple, x: float, y: float, margin: float) -> bool:
+    """True if a circle of radius *margin* at (x, y) overlaps the view bounds."""
+    left, right, bottom, top = view
+    return left - margin < x < right + margin and bottom - margin < y < top + margin
 
 
 class GameView(arcade.View):
@@ -1338,6 +1345,13 @@ class GameView(arcade.View):
     # Draw
     # ------------------------------------------------------------------
 
+    def _view_bounds(self) -> tuple:
+        """(left, right, bottom, top) of the world area the camera shows."""
+        cx, cy = (self.camera.position if self.camera is not None
+                  else (self.player.x, self.player.y))
+        return (cx - SCREEN_WIDTH / 2, cx + SCREEN_WIDTH / 2,
+                cy - SCREEN_HEIGHT / 2, cy + SCREEN_HEIGHT / 2)
+
     def on_draw(self) -> None:
         self.clear()
         self.clicks.clear()
@@ -1374,8 +1388,11 @@ class GameView(arcade.View):
         for cdrop in self.consumable_drops:
             cdrop.draw()
 
-        # Enemies
+        # Enemies (skip the ones outside the view: most spawn off-screen)
+        view = self._view_bounds()
         for enemy in self.enemies:
+            if not _in_view(view, enemy.x, enemy.y, enemy.visual_radius):
+                continue
             enemy.draw()
             # Treasure goblin gold glow
             if enemy.template_id == "treasure_goblin":
@@ -1389,7 +1406,8 @@ class GameView(arcade.View):
 
         # Allies
         for ally in self.allies:
-            ally.draw()
+            if _in_view(view, ally.x, ally.y, ally.visual_radius):
+                ally.draw()
 
         # Explosions, beams
         for fx in self.fx:
@@ -1416,7 +1434,7 @@ class GameView(arcade.View):
 
         # Blood moon HUD indicator
         if self.blood_moon_active:
-            arcade.draw_text(
+            draw_text(
                 f"BLOOD MOON  {int(self.blood_moon_remaining)}s",
                 SCREEN_WIDTH / 2,
                 SCREEN_HEIGHT - 25,
@@ -1430,7 +1448,7 @@ class GameView(arcade.View):
         # Notification
         if self.notification_timer > 0:
             alpha = min(255, int(255 * min(1.0, self.notification_timer)))
-            arcade.draw_text(
+            draw_text(
                 self.notification_text,
                 SCREEN_WIDTH / 2,
                 SCREEN_HEIGHT - 60,
@@ -1569,7 +1587,7 @@ class GameView(arcade.View):
 
             # Label
             if not lm.used:
-                arcade.draw_text(
+                draw_text(
                     defn.name,
                     lm.x,
                     lm.y + r + 8,
@@ -1594,7 +1612,7 @@ class GameView(arcade.View):
         arcade.draw_lrbt_rectangle_filled(
             bx, bx + bar_w * ratio, by, by + bar_h, (220, 40, 40)
         )
-        arcade.draw_text(
+        draw_text(
             f"HP: {int(self.player.health)}/{int(self.player.max_health)}",
             bx + 5,
             by + 1,
@@ -1603,7 +1621,7 @@ class GameView(arcade.View):
         )
 
         # XP and level (bar = progress to next level)
-        arcade.draw_text(
+        draw_text(
             f"XP: {self.player.xp}",
             bx,
             by - 24,
@@ -1611,7 +1629,7 @@ class GameView(arcade.View):
             14,
         )
         lvl_ratio = self.player.level_xp / self.player.xp_to_next_level
-        arcade.draw_text(f"Lv {self.player.level}", bx + bar_w, by - 24, (140, 220, 255), 14,
+        draw_text(f"Lv {self.player.level}", bx + bar_w, by - 24, (140, 220, 255), 14,
                          anchor_x="right")
         arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by - 31, by - 27, (50, 50, 70))
         arcade.draw_lrbt_rectangle_filled(
@@ -1619,7 +1637,7 @@ class GameView(arcade.View):
         )
 
         # Kills
-        arcade.draw_text(
+        draw_text(
             f"Kills: {self.enemies_killed}",
             bx,
             by - 48,
@@ -1629,7 +1647,7 @@ class GameView(arcade.View):
 
         # Distance from spawn
         dist = int(math.hypot(self.player.x, self.player.y))
-        arcade.draw_text(
+        draw_text(
             f"Distance: {dist}",
             bx,
             by - 70,
@@ -1641,7 +1659,7 @@ class GameView(arcade.View):
         current_biome = biome_at(self.player.x, self.player.y)
         # Grid colors are very dark; brighten them so the name is readable
         biome_color = tuple(min(255, int(c * 2.2) + 40) for c in current_biome.grid_color)
-        arcade.draw_text(
+        draw_text(
             current_biome.name,
             bx,
             by - 92,
@@ -1654,7 +1672,7 @@ class GameView(arcade.View):
         for perk_id, stacks in self.player.perks.items():
             pdef = PERK_DEFS[perk_id]
             label = pdef.name if stacks == 1 else f"{pdef.name} x{stacks}"
-            arcade.draw_text(label, bx, py, pdef.color, 11)
+            draw_text(label, bx, py, pdef.color, 11)
             py -= 16
 
         # Equipment summary (right side)
@@ -1677,7 +1695,7 @@ class GameView(arcade.View):
                     color = (100, 100, 100)
                     label = f"{slot_label(slot)}: ---"
             ey -= 22
-            arcade.draw_text(label, SCREEN_WIDTH - 300, ey, color, 12)
+            draw_text(label, SCREEN_WIDTH - 300, ey, color, 12)
 
         # Set bonuses: every tier, lit up once unlocked
         set_counts = self.equipment.set_piece_counts()
@@ -1690,13 +1708,13 @@ class GameView(arcade.View):
                 any_active = bool(sdef.active_tiers(count))
                 sc = sdef.color if any_active else (100, 100, 100)
                 ey -= 18
-                arcade.draw_text(
+                draw_text(
                     f"{sdef.name} ({count}/{sdef.max_pieces})", SCREEN_WIDTH - 300, ey, sc, 11
                 )
                 for tier in sdef.tiers:
                     active = count >= tier.pieces
                     ey -= 14
-                    arcade.draw_text(
+                    draw_text(
                         f"  ({tier.pieces}) {tier.description}", SCREEN_WIDTH - 300, ey,
                         (140, 200, 140) if active else (90, 90, 90), 10
                     )
@@ -1749,7 +1767,7 @@ class GameView(arcade.View):
             if slot is not None:
                 draw_hover_frame(self.clicks, x, x + size, bottom, bottom + size,
                                  ("use_hotbar", i))
-            arcade.draw_text(str(i + 1), x + 4, bottom + size - 14, (150, 150, 150), 10)
+            draw_text(str(i + 1), x + 4, bottom + size - 14, (150, 150, 150), 10)
             if slot is None:
                 continue
             cdef = CONSUMABLE_DEFS[slot[0]]
@@ -1759,14 +1777,14 @@ class GameView(arcade.View):
                 arcade.draw_texture_rect(tex, arcade.XYWH(cx, cy, 40, 40), pixelated=True)
             else:
                 arcade.draw_circle_filled(cx, cy, 14, cdef.color)
-            arcade.draw_text(f"x{slot[1]}", x + size - 4, bottom + 4, arcade.color.WHITE, 11,
+            draw_text(f"x{slot[1]}", x + size - 4, bottom + 4, arcade.color.WHITE, 11,
                              anchor_x="right")
 
     def _draw_buffs(self) -> None:
         """Active buffs with remaining time, above the hotbar."""
         y = 16 + 56 + 12
         for i, buff in enumerate(self.player.buffs.values()):
-            arcade.draw_text(
+            draw_text(
                 f"{buff.defn.name} {buff.remaining:.0f}s",
                 SCREEN_WIDTH / 2, y + i * 18, buff.defn.color, 12, anchor_x="center",
             )
@@ -1778,14 +1796,14 @@ class GameView(arcade.View):
         cx = SCREEN_WIDTH / 2
         rects = self._perk_card_rects()
         top = rects[0][3]
-        arcade.draw_text(
+        draw_text(
             f"LEVEL UP!  Level {self.player.level - self.pending_level_ups + 1}",
             cx, top + 70, arcade.color.YELLOW, 30, anchor_x="center", bold=True,
         )
         sub = "Choose a perk"
         if self.pending_level_ups > 1:
             sub += f"  ({self.pending_level_ups - 1} more after this)"
-        arcade.draw_text(sub, cx, top + 35, (200, 200, 200), 16, anchor_x="center")
+        draw_text(sub, cx, top + 35, (200, 200, 200), 16, anchor_x="center")
 
         for i, (perk_id, (left, right, bottom, top_)) in enumerate(zip(self.perk_choices, rects)):
             pdef = PERK_DEFS[perk_id]
@@ -1802,20 +1820,20 @@ class GameView(arcade.View):
             )
             self.clicks.add(left, right, bottom, top_, ("perk", i))
             mid = (left + right) / 2
-            arcade.draw_text(f"[{i + 1}]", left + 12, top_ - 28, (150, 150, 150), 13)
-            arcade.draw_text(pdef.name, mid, top_ - 70, pdef.color, 20,
+            draw_text(f"[{i + 1}]", left + 12, top_ - 28, (150, 150, 150), 13)
+            draw_text(pdef.name, mid, top_ - 70, pdef.color, 20,
                              anchor_x="center", bold=True)
-            arcade.draw_text(
+            draw_text(
                 pdef.description, mid, top_ - 110, (220, 220, 220), 13,
                 anchor_x="center", multiline=True, width=int(right - left - 40), align="center",
             )
             if pdef.max_stacks > 1:
-                arcade.draw_text(
+                draw_text(
                     f"Stacks: {owned} -> {owned + 1} / {pdef.max_stacks}",
                     mid, bottom + 20, (150, 150, 170), 12, anchor_x="center",
                 )
 
-        arcade.draw_text(
+        draw_text(
             "Click a card, press [1-3], or use [A/D] + [ENTER]",
             cx, rects[0][2] - 40, (130, 130, 130), 14, anchor_x="center",
         )
@@ -1833,7 +1851,7 @@ class GameView(arcade.View):
 
     def _draw_sword_submenu(self, cx: float, top: float) -> None:
         """Draw the sword upgrade sub-menu."""
-        arcade.draw_text(
+        draw_text(
             "SWORD UPGRADES",
             cx,
             top,
@@ -1841,7 +1859,7 @@ class GameView(arcade.View):
             28,
             anchor_x="center",
         )
-        arcade.draw_text(
+        draw_text(
             f"Available XP: {self.player.xp}",
             cx,
             top - 35,
@@ -1866,8 +1884,8 @@ class GameView(arcade.View):
                 defn = SWORD_STAT_DEFS[entry_id]
                 level = su.stat_levels.get(entry_id, 1)
                 cost = su.stat_upgrade_cost(entry_id)
-                arcade.draw_text(f"{defn.display_name} (Lv {level})", 200, y, color, 20)
-                arcade.draw_text(
+                draw_text(f"{defn.display_name} (Lv {level})", 200, y, color, 20)
+                draw_text(
                     f"Current: {su.stat_value(entry_id):.0f}  (+{defn.growth:.0f}/lv)",
                     200, y - 20, (160, 160, 160), 13,
                 )
@@ -1879,8 +1897,8 @@ class GameView(arcade.View):
                 skill_def = SWORD_SKILL_DEFS[entry_id]
                 owned = su.has_skill(entry_id)
                 label = skill_def.name + (" (owned)" if owned else "")
-                arcade.draw_text(label, 200, y, color, 20)
-                arcade.draw_text(skill_def.description, 200, y - 20, (160, 160, 160), 13)
+                draw_text(label, 200, y, color, 20)
+                draw_text(skill_def.description, 200, y - 20, (160, 160, 160), 13)
                 affordable = self.player.xp >= skill_def.cost
                 draw_button(self.clicks, btn_left, btn_right, y - 18, y + 18,
                             "Purchased" if owned else f"Buy: {skill_def.cost} XP",
@@ -1914,7 +1932,7 @@ class GameView(arcade.View):
         cx = SCREEN_WIDTH / 2
         cy = SCREEN_HEIGHT / 2
 
-        arcade.draw_text(
+        draw_text(
             "MERCHANT",
             cx,
             cy + 110,
@@ -1922,7 +1940,7 @@ class GameView(arcade.View):
             28,
             anchor_x="center",
         )
-        arcade.draw_text(
+        draw_text(
             f"Your XP: {self.player.xp}    Time: {int(self.merchant.timer)}s",
             cx,
             cy + 80,
@@ -1940,7 +1958,7 @@ class GameView(arcade.View):
 
             # Item name
             name_label = f"{item.display_name} [{item.rarity_label}]"
-            arcade.draw_text(name_label, 200, y, color, 18)
+            draw_text(name_label, 200, y, color, 18)
 
             # Stats
             stat_parts = []
@@ -1956,7 +1974,7 @@ class GameView(arcade.View):
             info = "  ".join(stat_parts)
             if extras:
                 info += "  " + " ".join(extras)
-            arcade.draw_text(info, 200, y - 20, (160, 160, 160), 12)
+            draw_text(info, 200, y - 20, (160, 160, 160), 12)
 
             # Row select + buy button
             draw_hover_frame(self.clicks, 180, SCREEN_WIDTH - 450, y - 28, y + 26,
@@ -2068,7 +2086,7 @@ class _Merchant:
         arcade.draw_circle_filled(self.x - 10, self.y + 6, 4, (255, 255, 255))
         arcade.draw_circle_filled(self.x + 10, self.y + 6, 4, (255, 255, 255))
         # Label
-        arcade.draw_text(
+        draw_text(
             "Merchant",
             self.x,
             self.y + 68,
@@ -2113,7 +2131,7 @@ class _Portal:
             arcade.draw_circle_outline(self.x, self.y, r, (160, 80, 220), 3)
             arcade.draw_circle_filled(self.x, self.y, r * 0.5, (140, 60, 200, 100))
             # Label
-            arcade.draw_text(
+            draw_text(
                 "Portal",
                 self.x,
                 self.y + PORTAL_RADIUS + 12,

@@ -4,6 +4,7 @@
 SCREEN_WIDTH = 1680
 SCREEN_HEIGHT = 1050
 SCREEN_TITLE = "Roguearcade"
+TARGET_FPS = 240  # update and draw rate cap
 
 # World
 WORLD_SIZE = 8000  # half-extent: world goes from -WORLD_SIZE to +WORLD_SIZE

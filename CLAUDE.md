@@ -32,6 +32,8 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 
 `run.py` → creates `arcade.Window` → shows `MenuView` → on start shows `GameView` → on death shows `DeathView`.
 
+The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call OpenGL error checking (`pyglet.options.debug_gl`), which otherwise costs a large share of each frame. All timing must use `dt`, never per-frame counts. `on_draw` skips enemies and allies outside the camera view (`Enemy.visual_radius`).
+
 `GameView` owns the update/draw loop. All game state lives on this class: player, enemies, items, world events, UI overlays. `on_update` returns early (the game pauses) while the upgrade menu, swap prompt, or merchant UI is open. Otherwise it runs in this order: player update (movement + on_tick effects such as regen) → hazards → landmarks → world events → spawn → enemy AI → combat → projectiles → death cleanup → item pickup → death check → camera.
 
 ### Module responsibilities
@@ -41,6 +43,7 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 - **`comparison.py`** — `compare_item()` / `best_comparison()`: what equipping an item would do to the player's derived stats (`Player.stat_snapshot()`), including set tiers and curses, plus benefits and drawbacks gained or lost and an upgrade/downgrade/mixed verdict. The swap prompt, pickup notification, inventory upgrade preview and ground arrows all use it.
 - **`buttons.py`** — Immediate-mode clickable UI. While drawing, UI code calls `draw_button` / `draw_hover_frame`, which register a screen rect and an action tuple on a `ClickMap`. `GameView._on_click()` maps actions to the same methods the keyboard shortcuts call. Every clickable thing in the game goes through this, so new buttons must too. Overlays call `clicks.add_modal()` first so clicks don't fall through to the HUD, and clicks on a button never swing the sword.
 - **`sprites.py`** — Shared cached sprite loader (`get_sprite`, `item_sprite`) for UI and drops.
+- **`ui_text.py`** — `draw_text`, a cached drop-in for `arcade.draw_text` (which lays text out again on every call and was the biggest per-frame cost). Use it for all UI text.
 - **`player.py`** — Player entity: position, stats (derived from equipment), movement, attack initiation, damage, drawing with equipment overlay.
 - **`enemies.py`** — Enemy templates (data-driven registry), Enemy class, Projectile class, spawner, difficulty scaling. Add new enemies by adding to `ENEMY_TEMPLATES`. Templates also set spawn weight, biome exclusivity, splitting, a frontal shield, and a ground trail. `Enemy.update()` returns whatever the enemy produced that frame (projectiles, explosions, ground patches), and `GameView._add_world_object()` adds them to the world.
 - **`behaviors.py`** — `BEHAVIORS` registry (chase, kite, flee, charge, orbit, bomber, phase). A template picks one by name, with optional `behavior_params`. Behaviors move through `enemy.move()` and shoot through `enemy.try_shoot()`, so statuses apply automatically. Per-enemy state lives in `enemy.ai_state`.

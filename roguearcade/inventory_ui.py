@@ -35,6 +35,7 @@ from roguearcade.constants import (
 from roguearcade.items import ENCHANTMENT_DEFS, ITEM_SETS, SWORD_SKILL_DEFS, SWORD_STAT_DEFS, Item
 from roguearcade.perks import PERK_DEFS
 from roguearcade.sprites import item_sprite
+from roguearcade.ui_text import draw_text
 
 if TYPE_CHECKING:
     from roguearcade.player import Player
@@ -74,7 +75,7 @@ def _panel(left: float, right: float, bottom: float, top: float,
 
 
 def _text(text: str, x: float, y: float, color=TEXT, size: float = 13, **kw) -> None:
-    arcade.draw_text(text, x, y, color, size, **kw)
+    draw_text(text, x, y, color, size, **kw)
 
 
 def _wrapped(text: str, x: float, top: float, width: float, color=TEXT,
