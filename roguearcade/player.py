@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import arcade
 
 from roguearcade.constants import (
+    ABILITY_SLOTS,
     EQUIPMENT_SLOTS,
     HOTBAR_SLOTS,
     HOTBAR_STACK,
@@ -35,7 +36,9 @@ from roguearcade.perks import PERK_DEFS, xp_to_next_level
 from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
 from roguearcade.sprites import equip_sprite, get_sprite
+from roguearcade.abilities import ABILITY_DEFS, ACTIVE, OwnedAbility
 from roguearcade.effects import (
+    CastEvent,
     DamagedEvent,
     Effect,
     HitEvent,
@@ -77,6 +80,10 @@ class Player:
         # so they must exist before the stats are set
         self.buffs: Dict[str, ActiveBuff] = {}  # buff id -> active buff
         self.perks: Dict[str, int] = {}  # perk id -> stacks
+        # Abilities in slot order (slot i is cast with ABILITY_KEY_LABELS[i])
+        self.abilities: List[OwnedAbility] = []
+        # Attachments of continuous passive abilities (ability id -> Orbiter / Aura)
+        self.attachments: Dict[str, Any] = {}
         # Per-effect scratch state (keyed by id of the effect's params)
         self.effect_state: Dict[int, Dict[str, Any]] = {}
         # World objects produced by effects this frame (drained by GameView)
@@ -100,6 +107,11 @@ class Player:
 
         # Current sword swing (None when not attacking)
         self.attack: Optional[SwordAttack] = None
+
+        # Dash (ability): velocity replaces WASD movement while dash_timer runs
+        self.dash_timer: float = 0.0
+        self.dash_vx: float = 0.0
+        self.dash_vy: float = 0.0
 
         # Invincibility timer after being hit (seconds)
         self.invincible_timer: float = 0.0
@@ -125,6 +137,8 @@ class Player:
             effects.extend(buff.defn.effects)
         for perk_id, stacks in self.perks.items():
             effects.extend(PERK_DEFS[perk_id].effects * stacks)
+        for owned in self.abilities:
+            effects.extend(owned.defn.effects_at(owned.level))
         return effects
 
     # ------------------------------------------------------------------
@@ -147,6 +161,63 @@ class Player:
 
     def add_perk(self, perk_id: str) -> None:
         self.perks[perk_id] = self.perks.get(perk_id, 0) + 1
+
+    # ------------------------------------------------------------------
+    # Abilities
+    # ------------------------------------------------------------------
+
+    def ability(self, ability_id: str) -> Optional[OwnedAbility]:
+        return next((a for a in self.abilities if a.ability_id == ability_id), None)
+
+    def learn_ability(self, ability_id: str) -> None:
+        """Learn a new ability into the next free slot, or level up an owned one."""
+        owned = self.ability(ability_id)
+        if owned is None:
+            if len(self.abilities) >= ABILITY_SLOTS:
+                return
+            owned = OwnedAbility(ability_id)
+            self.abilities.append(owned)
+        else:
+            owned.level = min(owned.level + 1, owned.defn.max_level)
+        defn = ABILITY_DEFS[ability_id]
+        if defn.attachment is not None:
+            self.attachments[ability_id] = defn.attachment(defn.params_at(owned.level))
+
+    def cast_ability(self, slot: int, x: float, y: float, enemies: List["Enemy"]) -> bool:
+        """Cast the active ability in *slot* toward (x, y).  Returns True if it was cast."""
+        if not 0 <= slot < len(self.abilities):
+            return False
+        owned = self.abilities[slot]
+        if owned.defn.kind != ACTIVE or owned.cooldown > 0:
+            return False
+        return self._cast(owned, x, y, enemies)
+
+    def _cast(self, owned: OwnedAbility, x: float, y: float, enemies: List["Enemy"]) -> bool:
+        event = CastEvent(self, x, y, enemies)
+        trigger(owned.defn.effects_at(owned.level), "on_cast", event)
+        if event.cancelled:
+            return False
+        cooldown_mult = stat_mult(self.active_effects(), "cooldown")
+        owned.cooldown = owned.defn.cooldown_at(owned.level) * cooldown_mult
+        owned.cooldown_total = owned.cooldown
+        return True
+
+    def update_abilities(self, dt: float, enemies: List["Enemy"]) -> None:
+        """Tick cooldowns, auto-cast ready passives and update attachments."""
+        for owned in self.abilities:
+            owned.cooldown = max(0.0, owned.cooldown - dt)
+            if owned.defn.auto_casts and owned.cooldown <= 0:
+                if not self._cast(owned, self.x, self.y, enemies):
+                    owned.cooldown = 0.25  # nothing in range: look again shortly
+        for attachment in self.attachments.values():
+            attachment.update(dt, self, enemies)
+
+    def dash(self, angle: float, distance: float, duration: float) -> None:
+        """Move *distance* along *angle* over *duration* seconds, invulnerable."""
+        speed = distance / duration
+        self.dash_vx, self.dash_vy = math.cos(angle) * speed, math.sin(angle) * speed
+        self.dash_timer = duration
+        self.invincible_timer = max(self.invincible_timer, duration + 0.1)
 
     def stat(self, name: str, base: float = 0.0) -> float:
         """(base + item stats + additive effects) * multiplicative effects."""
@@ -318,15 +389,21 @@ class Player:
     # ------------------------------------------------------------------
 
     def update(self, dt: float) -> None:
-        # Movement
-        dx = int(self.move_right) - int(self.move_left)
-        dy = int(self.move_up) - int(self.move_down)
-        length = math.hypot(dx, dy)
-        if length > 0:
-            dx /= length
-            dy /= length
-        self.x += dx * self.speed * self.speed_multiplier * dt
-        self.y += dy * self.speed * self.speed_multiplier * dt
+        # Movement (a dash overrides WASD)
+        if self.dash_timer > 0:
+            step = min(dt, self.dash_timer)
+            self.x += self.dash_vx * step
+            self.y += self.dash_vy * step
+            self.dash_timer -= dt
+        else:
+            dx = int(self.move_right) - int(self.move_left)
+            dy = int(self.move_up) - int(self.move_down)
+            length = math.hypot(dx, dy)
+            if length > 0:
+                dx /= length
+                dy /= length
+            self.x += dx * self.speed * self.speed_multiplier * dt
+            self.y += dy * self.speed * self.speed_multiplier * dt
 
         # Attack
         if self.attack is not None:

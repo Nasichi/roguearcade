@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 import arcade
 
@@ -33,12 +33,15 @@ class Explosion:
         self, x: float, y: float, radius: float, damage: float,
         color: Tuple[int, int, int] = (255, 150, 50),
         hurts_player: bool = True, hurts_enemies: bool = True,
+        status: Optional[Tuple[str, float, float]] = None,
     ) -> None:
         self.x = x
         self.y = y
         self.radius = radius
         self.damage = damage
         self.color = color
+        # (status id, duration, potency) applied to every enemy it hits
+        self.status = status
         self.hurts_player = hurts_player
         self.hurts_enemies = hurts_enemies
         self.elapsed = 0.0

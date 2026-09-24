@@ -59,3 +59,21 @@
 
 # small tweaks
 - if you pick up new items you see the effect of the items and your currently equipped one
+# Abilities (backlog)
+The starter set is implemented (see `abilities.py`): Dash, Fireball, Ground Slam, Frost Nova, Chain Lightning, Bone Army, War Cry, Orbiting Blades, Immolation, Thunderstrike.
+
+- **Meteor**: delayed impact at the cursor with a telegraph ring, leaves a lava patch. Needs `Explosion(delay=...)`.
+- **Blink Strike**: teleport to the cursor and damage enemies at the landing spot.
+- **Whirlwind**: spin for 1.5s, hitting everything around you while you move (a temporary `Aura`).
+- **Guardian Shield** (passive): blocks one hit every N seconds. Needs a `before_damaged` hook.
+- **Spirit Arrows** (passive, auto): homing arrows at the nearest enemy.
+- **Frost Aura / Vampiric Aura** (passive): slow nearby enemies, or heal per enemy in the aura.
+- **Sentry Totem**: place a turret that shoots player projectiles for 10s.
+- **Poison Cloud**: a lingering ground patch with stacking poison.
+- **Time Warp**: slow all enemies and projectiles on screen for 3s.
+- **Magnet Pulse**: pull all drops on screen to you and knock enemies back.
+- **Mirror Image**: a decoy that enemies target for a few seconds.
+- **Ricochet Dagger**: a projectile that bounces between enemies.
+- **Healing Pulse**: heal a % of max HP and cleanse hazard slows.
+- Items or unique affixes that modify abilities (e.g. "Fireball explodes twice").
+- Ability evolutions at max level combined with a matching perk.

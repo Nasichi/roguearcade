@@ -6,6 +6,9 @@ Each perk is a list of effects (see ``effects.py``) and can be taken up to
 ``max_stacks`` times; every stack adds its effects again.  Perks are lost on
 death like equipment.
 
+Level-up cards mix perks with abilities (see ``abilities.py``):
+``roll_level_choices`` builds the cards.
+
 Add new perks by adding entries to ``PERK_DEFS``.
 """
 
@@ -13,10 +16,23 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import TYPE_CHECKING, Dict, List, Tuple
 
-from roguearcade.constants import LEVEL_BASE_XP, LEVEL_XP_GROWTH, PERK_CHOICES
+from roguearcade.abilities import ability_options, pick_ability
+from roguearcade.constants import (
+    ABILITY_CARD_CHANCE,
+    ABILITY_SLOTS,
+    LEVEL_BASE_XP,
+    LEVEL_XP_GROWTH,
+    PERK_CHOICES,
+)
 from roguearcade.effects import Effect
+
+if TYPE_CHECKING:
+    from roguearcade.player import Player
+
+PERK = "perk"
+ABILITY = "ability"
 
 
 @dataclass
@@ -108,6 +124,11 @@ PERK_DEFS: Dict[str, PerkDef] = {
         "Necromancy", "5% of kills rise as allies for 8s", (120, 255, 160),
         [Effect("raise_dead", {"chance": 0.05, "lifetime": 8.0})], max_stacks=2, weight=0.6,
     ),
+    # --- Abilities ---
+    "arcane_focus": PerkDef(
+        "Arcane Focus", "-8% ability cooldowns", (170, 140, 255),
+        [Effect("stat_mult", {"cooldown": 0.92})], max_stacks=3,
+    ),
     # --- Trade-offs ---
     "glass_cannon": PerkDef(
         "Glass Cannon", "+30% sword damage, but +20% damage taken", (255, 90, 160),
@@ -129,4 +150,27 @@ def roll_perk_choices(owned: Dict[str, int], count: int = PERK_CHOICES) -> List[
         pid = random.choices(pool, weights=[PERK_DEFS[p].weight for p in pool])[0]
         choices.append(pid)
         pool.remove(pid)
+    return choices
+
+
+def roll_level_choices(player: "Player", count: int = PERK_CHOICES) -> List[Tuple[str, str]]:
+    """Level-up cards: (PERK, perk id) or (ABILITY, ability id), all distinct.
+
+    Each card is an ability with ABILITY_CARD_CHANCE; while an ability slot is
+    free at least one card is an ability.
+    """
+    abilities = ability_options(player.abilities)
+    perks = roll_perk_choices(player.perks, count)
+    choices: List[Tuple[str, str]] = []
+    for _ in range(count):
+        if abilities and (not perks or random.random() < ABILITY_CARD_CHANCE):
+            aid = pick_ability(abilities)
+            abilities.remove(aid)
+            choices.append((ABILITY, aid))
+        elif perks:
+            choices.append((PERK, perks.pop()))
+    has_ability = any(kind == ABILITY for kind, _ in choices)
+    if len(player.abilities) < ABILITY_SLOTS and abilities and choices and not has_ability:
+        choices[-1] = (ABILITY, pick_ability(abilities))
+    random.shuffle(choices)
     return choices

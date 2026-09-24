@@ -1074,6 +1074,120 @@ def make_landmark_den():
 
 
 
+# ── Ability icons (24×24) ────────────────────────────────────────────
+
+ABILITY_PALETTE = {
+    "W": (240, 244, 252),   # white
+    "C": (120, 220, 255),   # cyan
+    "B": (60, 130, 220),    # blue
+    "O": (255, 140, 40),    # orange
+    "Y": (255, 226, 90),    # yellow
+    "R": (220, 60, 50),     # red
+    "r": (150, 30, 30),     # dark red
+    "S": (190, 200, 216),   # steel
+    "N": (120, 128, 150),   # dark steel
+    "G": (236, 190, 70),    # gold
+    "L": (140, 90, 50),     # leather / wood
+    "E": (150, 110, 70),    # earth
+    "K": (36, 30, 44),      # dark
+    "P": (230, 226, 206),   # bone
+    "V": (110, 110, 130),   # cloud
+}
+
+
+def _ability_icon(c: Canvas, name: str, flat: str = "") -> None:
+    save(c.render(ABILITY_PALETTE, flat=flat), f"ability_{name}")
+
+
+def make_ability_icons():
+    # Dash: two chevrons with speed lines
+    c = Canvas(24, 24)
+    for x0 in (5, 12):
+        c.poly([(x0, 4), (x0 + 4, 4), (x0 + 10, 12), (x0 + 4, 20), (x0, 20), (x0 + 6, 12)], "C")
+    c.line([(1, 8), (4, 8)], "W")
+    c.line([(1, 16), (4, 16)], "W")
+    _ability_icon(c, "dash", flat="W")
+
+    # Fireball: flaming ball with a tail
+    c = Canvas(24, 24)
+    c.poly([(2, 20), (9, 9), (13, 15)], "R")
+    c.poly([(4, 13), (10, 8), (11, 13)], "O")
+    c.ellipse((8, 3, 21, 16), "O")
+    c.ellipse((11, 6, 18, 13), "Y")
+    c.px([(13, 8)], "W")
+    _ability_icon(c, "fireball", flat="YW")
+
+    # Ground Slam: fist over cracked ground
+    c = Canvas(24, 24)
+    c.rect((1, 17, 22, 21), "E")
+    c.line([(11, 17), (8, 21)], "K")
+    c.line([(13, 17), (16, 21)], "K")
+    c.rrect((6, 3, 17, 13), 2, "G")
+    c.rect((7, 12, 16, 15), "G")
+    c.line([(9, 4), (9, 8)], "L")
+    c.line([(12, 4), (12, 8)], "L")
+    c.line([(15, 4), (15, 8)], "L")
+    _ability_icon(c, "ground_slam", flat="KL")
+
+    # Frost Nova: snowflake
+    c = Canvas(24, 24)
+    for a, b in (((11, 1), (11, 22)), ((2, 6), (20, 17)), ((2, 17), (20, 6))):
+        c.line([a, b], "C", width=2)
+    c.ellipse((8, 8, 14, 14), "W")
+    for x, y in ((11, 4), (11, 19), (5, 8), (17, 8), (5, 15), (17, 15)):
+        c.px([(x - 1, y), (x + 1, y)], "C")
+    _ability_icon(c, "frost_nova", flat="C")
+
+    # Chain Lightning: zigzag bolt
+    c = Canvas(24, 24)
+    c.poly([(14, 1), (5, 13), (11, 13), (8, 22), (19, 9), (12, 9), (17, 1)], "Y")
+    c.line([(13, 3), (9, 10)], "W")
+    _ability_icon(c, "chain_lightning", flat="W")
+
+    # Bone Army: skull
+    c = Canvas(24, 24)
+    c.ellipse((4, 2, 19, 16), "P")
+    c.rect((7, 14, 16, 19), "P")
+    c.ellipse((6, 7, 10, 11), "K")
+    c.ellipse((13, 7, 17, 11), "K")
+    c.px([(11, 12), (12, 12), (11, 13)], "K")
+    c.px([(9, 17), (11, 17), (13, 17)], "K")
+    _ability_icon(c, "bone_army", flat="K")
+
+    # War Cry: war horn with sound waves
+    c = Canvas(24, 24)
+    c.poly([(2, 15), (12, 9), (15, 5), (16, 16), (12, 14), (2, 18)], "L")
+    c.rect((14, 4, 16, 17), "G")
+    c.arc((15, 4, 23, 17), -60, 60, "R", width=2)
+    _ability_icon(c, "war_cry", flat="R")
+
+    # Orbiting Blades: three blades around a ring
+    c = Canvas(24, 24)
+    c.arc((3, 3, 20, 20), 0, 360, "N")
+    for pts in (
+        [(11, 0), (14, 4), (11, 8), (8, 4)],
+        [(1, 15), (6, 13), (7, 18), (2, 20)],
+        [(21, 15), (16, 13), (15, 18), (20, 20)],
+    ):
+        c.poly(pts, "S")
+    _ability_icon(c, "orbiting_blades", flat="N")
+
+    # Immolation: flame
+    c = Canvas(24, 24)
+    c.poly([(11, 1), (18, 10), (19, 16), (15, 22), (7, 22), (3, 16), (5, 9), (8, 12)], "R")
+    c.poly([(12, 7), (16, 14), (14, 21), (8, 21), (7, 15), (10, 13)], "O")
+    c.poly([(11, 13), (13, 17), (12, 21), (9, 21), (9, 17)], "Y")
+    _ability_icon(c, "immolation", flat="Y")
+
+    # Thunderstrike: storm cloud with a bolt
+    c = Canvas(24, 24)
+    c.poly([(12, 9), (7, 17), (11, 17), (9, 23), (16, 13), (12, 13), (15, 9)], "Y")
+    c.ellipse((2, 4, 12, 12), "V")
+    c.ellipse((8, 1, 19, 11), "V")
+    c.rect((4, 7, 20, 11), "V")
+    _ability_icon(c, "thunderstrike")
+
+
 # ── Consumable sprites (24×24) ───────────────────────────────────────
 
 def _make_potion(name, liquid, glow):
@@ -1158,4 +1272,5 @@ if __name__ == "__main__":
     make_potion_haste()
     make_potion_aegis()
     make_bomb()
+    make_ability_icons()
     print("Done!")

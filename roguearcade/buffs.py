@@ -29,6 +29,9 @@ BUFF_DEFS: Dict[str, BuffDef] = {
     "invulnerable": BuffDef(
         "Invulnerable", (255, 250, 160), [Effect("stat_mult", {"damage_taken": 0.0})],
     ),
+    "war_cry": BuffDef(
+        "War Cry", (255, 90, 60), [Effect("stat_mult", {"damage": 1.3, "speed": 1.2})],
+    ),
 }
 
 

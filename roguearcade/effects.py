@@ -10,13 +10,15 @@ Each :class:`EffectDef` can:
   the effect's params are then ``{stat_name: value}``), and/or
 * react to game events through hooks: ``before_hit`` (may change
   ``event.damage``), ``on_hit``, ``on_damaged``, ``on_kill``, ``on_tick`` and
-  ``on_use`` (consumables).  Every hook is called as ``hook(event, params)``.
+  ``on_use`` (consumables) and ``on_cast`` (abilities, see ``abilities.py``).
+  Every hook is called as ``hook(event, params)``.
 
 Hooks that create world objects (explosions, patches, allies, beams) hand
 them to ``event.player.emit``; ``GameView`` adds them to the world.
 
 Known stat names: ``max_health``, ``armor``, ``speed``, ``damage``, ``range``,
-``arc``, ``damage_taken``, ``pickup_radius``.
+``arc``, ``damage_taken``, ``pickup_radius``, ``cooldown`` (ability cooldowns,
+multiplicative).
 
 Add new effects by writing a hook function and registering it in
 ``EFFECT_DEFS``.
@@ -30,9 +32,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from roguearcade.areas import Beam, Explosion, GroundPatch
+from roguearcade.enemies import Enemy, Projectile, difficulty_at
 
 if TYPE_CHECKING:
-    from roguearcade.enemies import Enemy
     from roguearcade.player import Player
 
 
@@ -79,6 +81,20 @@ class UseEvent:
     player: "Player"
 
 
+@dataclass
+class CastEvent:
+    """The player cast an ability aimed at (x, y).
+
+    A hook sets *cancelled* when there was nothing to cast at, so the ability
+    keeps its cooldown.
+    """
+    player: "Player"
+    x: float
+    y: float
+    enemies: List["Enemy"] = field(default_factory=list)
+    cancelled: bool = False
+
+
 Hook = Callable[[Any, Dict[str, Any]], None]
 
 
@@ -98,6 +114,7 @@ class EffectDef:
     on_kill: Optional[Hook] = None
     on_tick: Optional[Hook] = None
     on_use: Optional[Hook] = None
+    on_cast: Optional[Hook] = None
 
 
 @dataclass
@@ -162,19 +179,29 @@ def _static_spark(event: HitEvent, params: Dict[str, Any]) -> None:
     """
     if random.random() > params["chance"]:
         return
-    source = event.enemy
+    _chain(event.player, event.enemy, event.enemies, int(params.get("chains", 1)),
+           params["radius"], event.damage * params["damage_pct"])
+
+
+def _targets(enemies: Iterable["Enemy"]) -> List["Enemy"]:
+    """Enemies an effect may hit."""
+    return [e for e in enemies if e.alive and not e.untargetable and not e.ally]
+
+
+def _chain(player: "Player", source: "Enemy", enemies: Iterable["Enemy"], chains: int,
+           radius: float, damage: float) -> None:
+    """Jump from *source* to the nearest unhit enemy within *radius*, *chains* times."""
     hit = {id(source)}
-    for _ in range(int(params.get("chains", 1))):
+    for _ in range(chains):
         candidates = [
-            e for e in event.enemies
-            if e.alive and not e.untargetable and id(e) not in hit
-            and math.hypot(e.x - source.x, e.y - source.y) < params["radius"]
+            e for e in _targets(enemies)
+            if id(e) not in hit and math.hypot(e.x - source.x, e.y - source.y) < radius
         ]
         if not candidates:
             break
         target = min(candidates, key=lambda e: math.hypot(e.x - source.x, e.y - source.y))
-        target.take_damage(event.damage * params["damage_pct"])
-        event.player.emit(Beam(source.x, source.y, target.x, target.y))
+        target.take_damage(damage)
+        player.emit(Beam(source.x, source.y, target.x, target.y))
         hit.add(id(target))
         source = target
 
@@ -223,6 +250,134 @@ def _ember_trail(event: TickEvent, params: Dict[str, Any]) -> None:
     ))
 
 
+# --- Ability casts (on_cast) ------------------------------------------------
+# Damage is a multiple of sword damage (``damage_mult``).  Ability damage does
+# not fire on_hit effects; those stay sword-only.
+
+
+def _aim_angle(event: CastEvent) -> float:
+    p = event.player
+    return math.atan2(event.y - p.y, event.x - p.x)
+
+
+def _dash(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Dash toward the cursor, invulnerable; from ``trail`` > 0 leave burning ground.
+
+    Params: ``distance``, ``duration``, ``trail``, ``trail_dps_pct``.
+    """
+    p = event.player
+    angle = _aim_angle(event)
+    if params.get("trail", 0) > 0:
+        step = 45.0
+        for i in range(int(params["distance"] / step) + 1):
+            d = i * step
+            p.emit(GroundPatch(
+                p.x + math.cos(angle) * d, p.y + math.sin(angle) * d, 38,
+                p.attack_damage * params["trail_dps_pct"], 2.0, (255, 120, 30),
+                hurts_player=False, hurts_enemies=True,
+            ))
+    p.dash(angle, params["distance"], params["duration"])
+
+
+def _fireball(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Throw ``count`` fireballs (spread) that explode and burn.
+
+    Params: ``count``, ``damage_mult``, ``radius``, ``burn_pct`` (of the hit's
+    damage per second, for 3s), ``speed``.
+    """
+    p = event.player
+    angle = _aim_angle(event)
+    count = int(params["count"])
+    damage = p.attack_damage * params["damage_mult"]
+    for i in range(count):
+        offset = (i - (count - 1) / 2) * 0.22
+        p.emit(Projectile(
+            p.x, p.y, angle + offset, params["speed"], damage, hostile=False,
+            color=(255, 130, 40), radius=12,
+            status=("burn", 3.0, damage * params["burn_pct"]),
+            explosion=(params["radius"], damage),
+        ))
+
+
+def _nova(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Blast around the player that damages and applies a status.
+
+    Params: ``radius``, ``damage_mult``, ``status``, ``status_duration``,
+    ``color`` (RGB list).
+    """
+    p = event.player
+    p.emit(Explosion(
+        p.x, p.y, params["radius"], p.attack_damage * params["damage_mult"],
+        color=tuple(params["color"]), hurts_player=False,
+        status=(params["status"], params["status_duration"], 0.0),
+    ))
+
+
+def _chain_cast(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Strike the enemy nearest the cursor, then chain to nearby enemies.
+
+    Params: ``range`` (max distance from the player), ``damage_mult``,
+    ``chains``, ``radius`` (jump distance).
+    """
+    p = event.player
+    in_range = [e for e in _targets(event.enemies)
+                if math.hypot(e.x - p.x, e.y - p.y) < params["range"]]
+    if not in_range:
+        event.cancelled = True
+        return
+    target = min(in_range, key=lambda e: math.hypot(e.x - event.x, e.y - event.y))
+    damage = p.attack_damage * params["damage_mult"]
+    target.take_damage(damage)
+    p.emit(Beam(p.x, p.y, target.x, target.y))
+    _chain(p, target, event.enemies, int(params["chains"]), params["radius"], damage)
+
+
+def _summon_allies(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Summon ``count`` allies of enemy type ``template`` for ``lifetime`` seconds."""
+    p = event.player
+    difficulty = difficulty_at(p.x, p.y)
+    count = int(params["count"])
+    for i in range(count):
+        a = 2 * math.pi * i / count
+        ally = Enemy(params["template"], p.x + math.cos(a) * 60, p.y + math.sin(a) * 60,
+                     difficulty)
+        ally.make_ally(params["lifetime"])
+        p.emit(ally)
+
+
+def _thunderstrike(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Lightning strikes ``count`` random enemies within ``range`` of the player.
+
+    Params: ``count``, ``range``, ``damage_mult``, ``stun``.
+    """
+    p = event.player
+    in_range = [e for e in _targets(event.enemies)
+                if math.hypot(e.x - p.x, e.y - p.y) < params["range"]]
+    if not in_range:
+        event.cancelled = True
+        return
+    damage = p.attack_damage * params["damage_mult"]
+    for target in random.sample(in_range, min(int(params["count"]), len(in_range))):
+        p.emit(Beam(target.x, target.y + 420, target.x, target.y, (255, 240, 130)))
+        p.emit(Explosion(target.x, target.y, 45, damage, color=(255, 240, 130),
+                         hurts_player=False, status=("stun", params["stun"], 0.0)))
+
+
+def _war_cry(event: CastEvent, params: Dict[str, Any]) -> None:
+    """Buff the player and make nearby enemies vulnerable.
+
+    Params: ``buff``, ``duration``, ``radius``, ``vulnerable`` (extra damage
+    taken), ``vulnerable_duration``.
+    """
+    p = event.player
+    p.add_buff(params["buff"], params["duration"])
+    for e in _targets(event.enemies):
+        if math.hypot(e.x - p.x, e.y - p.y) < params["radius"]:
+            e.apply_status("vulnerable", params["vulnerable_duration"], params["vulnerable"])
+    p.emit(Explosion(p.x, p.y, params["radius"], 0, color=(255, 90, 60),
+                     hurts_player=False, hurts_enemies=False))
+
+
 # Add new effects here to extend the system
 EFFECT_DEFS: Dict[str, EffectDef] = {
     "stat_add": EffectDef("Stat Bonus", stat_mode="add"),
@@ -241,6 +396,14 @@ EFFECT_DEFS: Dict[str, EffectDef] = {
     "buff": EffectDef("Buff", on_use=_buff),
     "heal": EffectDef("Heal", on_use=_heal_pct),
     "bomb": EffectDef("Bomb", on_use=_bomb),
+    # Ability casts (fire on cast, see abilities.py)
+    "dash": EffectDef("Dash", on_cast=_dash),
+    "fireball": EffectDef("Fireball", on_cast=_fireball),
+    "nova": EffectDef("Nova", on_cast=_nova),
+    "chain_cast": EffectDef("Chain Lightning", on_cast=_chain_cast),
+    "summon_allies": EffectDef("Summon", on_cast=_summon_allies),
+    "thunderstrike": EffectDef("Thunderstrike", on_cast=_thunderstrike),
+    "war_cry": EffectDef("War Cry", on_cast=_war_cry),
 }
 
 

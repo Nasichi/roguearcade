@@ -24,6 +24,7 @@ from roguearcade.comparison import (
     compare_item,
 )
 from roguearcade.constants import (
+    ABILITY_KEY_LABELS,
     EQUIPMENT_SLOTS,
     PLAYER_MAX_SPEED,
     SCREEN_HEIGHT,
@@ -34,6 +35,7 @@ from roguearcade.constants import (
 )
 from roguearcade.items import ENCHANTMENT_DEFS, ITEM_SETS, SWORD_SKILL_DEFS, SWORD_STAT_DEFS, Item
 from roguearcade.perks import PERK_DEFS
+from roguearcade.abilities import ACTIVE
 from roguearcade.sprites import item_sprite
 from roguearcade.ui_text import draw_text
 
@@ -346,6 +348,18 @@ def _draw_character(player: "Player", left: float, right: float,
     for perk_id, stacks in player.perks.items():
         pdef = PERK_DEFS[perk_id]
         _text(pdef.name + (f" x{stacks}" if stacks > 1 else ""), x, y, pdef.color, 13)
+        y -= 21
+
+    y -= 12
+    _heading("Abilities", x, y)
+    y -= 22
+    if not player.abilities:
+        _text("None yet — level up to learn one", x, y, TEXT_FAINT, 13)
+        y -= 20
+    for i, owned in enumerate(player.abilities):
+        adef = owned.defn
+        key = f"[{ABILITY_KEY_LABELS[i]}] " if adef.kind == ACTIVE else ""
+        _text(f"{key}{adef.name}  Lv {owned.level}", x, y, adef.color, 13)
         y -= 21
 
     if player.buffs:

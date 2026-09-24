@@ -238,9 +238,17 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
 
 
 class Projectile:
+    """A shot.  Hostile shots hit the player; the player's own shots hit enemies.
+
+    Player shots can pierce, apply a status and explode on impact.
+    """
+
     def __init__(
         self, x: float, y: float, angle: float, speed: float, damage: float,
-        owner: Optional["Enemy"] = None,
+        owner: Optional["Enemy"] = None, hostile: bool = True,
+        color: Tuple[int, int, int] = (255, 80, 135), radius: float = 10,
+        pierce: int = 0, status: Optional[Tuple[str, float, float]] = None,
+        explosion: Optional[Tuple[float, float]] = None,
     ) -> None:
         self.x = x
         self.y = y
@@ -248,7 +256,13 @@ class Projectile:
         self.vy = math.sin(angle) * speed
         self.damage = damage
         self.owner = owner  # enemy that fired it (for lifesteal affixes)
-        self.radius = 10
+        self.hostile = hostile
+        self.color = color
+        self.radius = radius
+        self.pierce = pierce  # extra enemies a player shot passes through
+        self.status = status  # (status id, duration, potency) on hit
+        self.explosion = explosion  # (radius, damage) on hit
+        self.hit_ids: set = set()  # enemies a piercing shot already hit
         self.alive = True
         self.lifetime = 3.0  # seconds
 
@@ -260,6 +274,9 @@ class Projectile:
             self.alive = False
 
     def draw(self) -> None:
+        if not self.hostile:
+            self._draw_player_shot()
+            return
         # Hot pink so shots stand out from fire/lava/poison effects and every biome
         speed = math.hypot(self.vx, self.vy) or 1.0
         dx, dy = self.vx / speed, self.vy / speed
@@ -275,6 +292,18 @@ class Projectile:
         arcade.draw_circle_filled(self.x, self.y, self.radius + 2, (45, 0, 20))
         arcade.draw_circle_filled(self.x, self.y, self.radius, (255, 80, 135))
         arcade.draw_circle_filled(self.x, self.y, self.radius * 0.5, (255, 235, 245))
+
+    def _draw_player_shot(self) -> None:
+        speed = math.hypot(self.vx, self.vy) or 1.0
+        dx, dy = self.vx / speed, self.vy / speed
+        for i in range(1, 5):
+            back = i * self.radius * 0.8
+            arcade.draw_circle_filled(
+                self.x - dx * back, self.y - dy * back, self.radius * (1 - i * 0.18),
+                (*self.color, 170 - i * 35),
+            )
+        arcade.draw_circle_filled(self.x, self.y, self.radius, self.color)
+        arcade.draw_circle_filled(self.x, self.y, self.radius * 0.5, (255, 245, 210))
 
 
 # ---------------------------------------------------------------------------

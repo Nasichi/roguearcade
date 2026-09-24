@@ -65,7 +65,11 @@ PICKUP_RADIUS = 24  # base pickup reach beyond the player's radius
 # (DIFFICULTY_XP_SCALE ** difficulty), so pacing is the same at any distance.
 LEVEL_BASE_XP = 100
 LEVEL_XP_GROWTH = 1.3
-PERK_CHOICES = 3  # perks offered per level-up
+PERK_CHOICES = 3  # cards offered per level-up
+# Abilities (see abilities.py): slots are bound to keys in order
+ABILITY_SLOTS = 4
+ABILITY_KEY_LABELS = ("Q", "E", "R", "F")
+ABILITY_CARD_CHANCE = 0.35  # chance each level-up card is an ability instead of a perk
 
 # Consumables (see consumables.py)
 CONSUMABLE_DROP_CHANCE = 0.08

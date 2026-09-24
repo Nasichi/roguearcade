@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import random
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import arcade
 import arcade.key as keys
@@ -51,7 +51,7 @@ from roguearcade.constants import (
     WORLD_SIZE,
 )
 from roguearcade.consumables import CONSUMABLE_DEFS, roll_consumable
-from roguearcade.perks import PERK_DEFS, roll_perk_choices
+from roguearcade.perks import ABILITY, PERK_DEFS, roll_level_choices
 from roguearcade.buttons import ClickMap, draw_button, draw_hover_frame
 from roguearcade.comparison import DOWNGRADE, best_comparison, compare_item
 from roguearcade.inventory_ui import (
@@ -62,6 +62,9 @@ from roguearcade.inventory_ui import (
 )
 from roguearcade.sprites import get_sprite, item_sprite
 from roguearcade.ui_text import draw_text
+from roguearcade.abilities import ABILITY_DEFS
+from roguearcade.ability_ui import bar_width, draw_ability_bar
+from roguearcade.levelup_ui import draw_level_up
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
     Enemy,
@@ -285,10 +288,11 @@ class GameView(arcade.View):
         self.sword_submenu_open = False
         self.sword_submenu_selected = 0
 
-        # Level-up perk choice (overlay is open while perk_choices is non-empty)
+        # Level-up cards (overlay is open while level_choices is non-empty):
+        # (PERK, perk id) or (ABILITY, ability id), see perks.roll_level_choices
         self.pending_level_ups = 0
-        self.perk_choices: List[str] = []
-        self.perk_selected = 0
+        self.level_choices: List[Tuple[str, str]] = []
+        self.level_selected = 0
 
         # Item swap prompt state (swap_slot: which equipment slot to replace)
         self.pending_swap: Optional[_ItemDrop] = None
@@ -344,8 +348,8 @@ class GameView(arcade.View):
 
     def on_key_press(self, key: int, modifiers: int) -> None:
         # Perk choice takes priority (it only opens when no other overlay is up)
-        if self.perk_choices:
-            self._handle_perk_input(key)
+        if self.level_choices:
+            self._handle_level_up_input(key)
             return
 
         # Item swap prompt
@@ -368,6 +372,9 @@ class GameView(arcade.View):
 
         if key in _HOTBAR_KEYS:
             self._use_hotbar(_HOTBAR_KEYS.index(key))
+        elif key in _ABILITY_KEYS:
+            self.player.cast_ability(_ABILITY_KEYS.index(key), self.mouse_world_x,
+                                     self.mouse_world_y, self.enemies)
         elif key == keys.W:
             self.player.move_up = True
         elif key == keys.S:
@@ -394,7 +401,7 @@ class GameView(arcade.View):
             if action is not None:
                 self._on_click(action)
                 return
-        if self.perk_choices:
+        if self.level_choices:
             return
         if button == arcade.MOUSE_BUTTON_RIGHT:
             if self.pending_swap is not None:
@@ -515,8 +522,8 @@ class GameView(arcade.View):
             self.sword_submenu_open = False
         elif kind == "swap" and self.pending_swap is not None:
             self._swap_choice(*args)
-        elif kind == "perk" and self.perk_choices:
-            self._pick_perk(*args)
+        elif kind == "level_choice" and self.level_choices:
+            self._pick_level_choice(*args)
         elif kind == "merchant_select":
             self.merchant_selected = args[0]
         elif kind == "merchant_buy":
@@ -596,41 +603,42 @@ class GameView(arcade.View):
         self.pending_level_ups += self.player.add_level_xp(level_xp)
 
     def _open_level_up(self) -> None:
-        self.perk_choices = roll_perk_choices(self.player.perks)
-        self.perk_selected = 0
-        if not self.perk_choices:
-            self.pending_level_ups = 0  # every perk is maxed
+        self.level_choices = roll_level_choices(self.player)
+        self.level_selected = 0
+        if not self.level_choices:
+            self.pending_level_ups = 0  # every perk and ability is maxed
 
-    def _pick_perk(self, index: int) -> None:
-        if not 0 <= index < len(self.perk_choices):
+    def _pick_level_choice(self, index: int) -> None:
+        if not 0 <= index < len(self.level_choices):
             return
-        perk_id = self.perk_choices[index]
-        self.player.add_perk(perk_id)
+        kind, choice_id = self.level_choices[index]
+        if kind == ABILITY:
+            is_new = self.player.ability(choice_id) is None
+            self.player.learn_ability(choice_id)
+            name = ABILITY_DEFS[choice_id].name
+            if is_new:
+                self._show_notification(f"Ability learned: {name}")
+            else:
+                level = self.player.ability(choice_id).level
+                self._show_notification(f"{name} reached level {level}")
+        else:
+            self.player.add_perk(choice_id)
+            self._show_notification(f"Perk gained: {PERK_DEFS[choice_id].name}")
         self.pending_level_ups -= 1
-        self.perk_choices = []
-        self._show_notification(f"Perk gained: {PERK_DEFS[perk_id].name}")
+        self.level_choices = []
         if self.pending_level_ups > 0:
             self._open_level_up()
 
-    def _handle_perk_input(self, key: int) -> None:
-        n = len(self.perk_choices)
+    def _handle_level_up_input(self, key: int) -> None:
+        n = len(self.level_choices)
         if key in _HOTBAR_KEYS[:n]:
-            self._pick_perk(_HOTBAR_KEYS.index(key))
+            self._pick_level_choice(_HOTBAR_KEYS.index(key))
         elif key in (keys.LEFT, keys.A):
-            self.perk_selected = (self.perk_selected - 1) % n
+            self.level_selected = (self.level_selected - 1) % n
         elif key in (keys.RIGHT, keys.D):
-            self.perk_selected = (self.perk_selected + 1) % n
+            self.level_selected = (self.level_selected + 1) % n
         elif key in (keys.RETURN, keys.SPACE):
-            self._pick_perk(self.perk_selected)
-
-    def _perk_card_rects(self) -> List[tuple]:
-        """(left, right, bottom, top) of each perk card in screen space."""
-        w, h, gap = 340, 220, 30
-        n = len(self.perk_choices)
-        left0 = SCREEN_WIDTH / 2 - (n * w + (n - 1) * gap) / 2
-        bottom = SCREEN_HEIGHT / 2 - h / 2 - 20
-        return [(left0 + i * (w + gap), left0 + i * (w + gap) + w, bottom, bottom + h)
-                for i in range(n)]
+            self._pick_level_choice(self.level_selected)
 
     def _should_auto_salvage(self, item: Item) -> bool:
         """True if *item* is strictly worse than the gear in every slot it fits.
@@ -671,7 +679,7 @@ class GameView(arcade.View):
 
     def on_update(self, delta_time: float) -> None:
         if (self.upgrade_open or self.pending_swap is not None or self.merchant_open
-                or self.perk_choices):
+                or self.level_choices):
             return  # pause while upgrading, swap prompt, merchant, or perk choice
 
         dt = delta_time
@@ -765,12 +773,18 @@ class GameView(arcade.View):
         # Allies fight nearby enemies
         self._update_allies(dt)
 
+        # Ability cooldowns, auto-casting passives, orbiting blades and auras
+        self.player.update_abilities(dt, self.enemies)
+
         # Sword hits on enemies
         self._resolve_sword_hits()
 
         # Update projectiles
         for proj in self.projectiles:
             proj.update(dt)
+            if not proj.hostile:
+                self._resolve_player_shot(proj)
+                continue
             # Hit player?
             dist = math.hypot(proj.x - self.player.x, proj.y - self.player.y)
             if dist < self.player.radius + proj.radius:
@@ -902,6 +916,8 @@ class GameView(arcade.View):
                     if (enemy.alive and not enemy.untargetable
                             and obj.covers(enemy.x, enemy.y, enemy.radius)):
                         enemy.take_damage(obj.damage)
+                        if obj.status is not None:
+                            enemy.apply_status(*obj.status)
             self.fx.append(obj)
         elif isinstance(obj, GroundPatch):
             self.ground_patches.append(obj)
@@ -945,6 +961,36 @@ class GameView(arcade.View):
                 # Reflected damage must not hand out invincibility frames
                 self.player.take_damage(damage * enemy.reflect_pct,
                                         grant_invincibility=False)
+
+    def _resolve_player_shot(self, proj: Projectile) -> None:
+        """A player projectile hits enemies: shields block it, it may pierce or explode."""
+        for enemy in self.enemies:
+            if (not proj.alive or not enemy.alive or enemy.untargetable
+                    or id(enemy) in proj.hit_ids):
+                continue
+            if math.hypot(enemy.x - proj.x, enemy.y - proj.y) >= enemy.radius + proj.radius:
+                continue
+            proj.hit_ids.add(id(enemy))
+            # A shield blocks shots coming from its front (judged by where the shot came from)
+            if enemy.blocks_attack_from(proj.x - proj.vx, proj.y - proj.vy):
+                enemy.block_flash = 0.15
+                proj.alive = False
+                return
+            if proj.explosion is not None:
+                radius, damage = proj.explosion
+                self._add_world_object(Explosion(
+                    proj.x, proj.y, radius, damage, color=proj.color,
+                    hurts_player=False, status=proj.status,
+                ))
+                proj.alive = False
+                return
+            enemy.take_damage(proj.damage)
+            if proj.status is not None:
+                enemy.apply_status(*proj.status)
+            if proj.pierce <= 0:
+                proj.alive = False
+                return
+            proj.pierce -= 1
 
     def _update_area_effects(self, dt: float) -> None:
         for fx in self.fx:
@@ -1424,6 +1470,10 @@ class GameView(arcade.View):
         for fx in self.fx:
             fx.draw()
 
+        # Ability attachments (auras, orbiting blades) under the player
+        for attachment in self.player.attachments.values():
+            attachment.draw(self.player)
+
         # Player
         self.player.draw()
         self.player.draw_health_bar()
@@ -1475,8 +1525,9 @@ class GameView(arcade.View):
         if self.pending_swap is not None:
             self._draw_swap_prompt()
 
-        if self.perk_choices:
-            self._draw_level_up()
+        if self.level_choices:
+            draw_level_up(self.player, self.level_choices, self.level_selected,
+                          self.pending_level_ups, self.clicks)
 
         if self.merchant_open:
             self._draw_merchant_ui()
@@ -1730,7 +1781,8 @@ class GameView(arcade.View):
                         (140, 200, 140) if active else (90, 90, 90), 10
                     )
 
-        self._draw_hotbar()
+        hotbar_left = self._draw_hotbar()
+        draw_ability_bar(self.player, self.clicks, hotbar_left - 30 - bar_width(), 16)
         self._draw_buffs()
 
         draw_button(self.clicks, SCREEN_WIDTH - 190, SCREEN_WIDTH - pad, pad, pad + 36,
@@ -1765,8 +1817,8 @@ class GameView(arcade.View):
             drop.verdict_signature = signature
         return drop.verdict
 
-    def _draw_hotbar(self) -> None:
-        """Consumable slots at the bottom center, bound to keys 1-3."""
+    def _draw_hotbar(self) -> float:
+        """Consumable slots at the bottom center, bound to keys 1-3.  Returns the left edge."""
         size, gap = 56, 10
         n = len(self.player.hotbar)
         left = SCREEN_WIDTH / 2 - (n * size + (n - 1) * gap) / 2
@@ -1790,6 +1842,7 @@ class GameView(arcade.View):
                 arcade.draw_circle_filled(cx, cy, 14, cdef.color)
             draw_text(f"x{slot[1]}", x + size - 4, bottom + 4, arcade.color.WHITE, 11,
                              anchor_x="right")
+        return left
 
     def _draw_buffs(self) -> None:
         """Active buffs with remaining time, above the hotbar."""
@@ -1799,55 +1852,6 @@ class GameView(arcade.View):
                 f"{buff.defn.name} {buff.remaining:.0f}s",
                 SCREEN_WIDTH / 2, y + i * 18, buff.defn.color, 12, anchor_x="center",
             )
-
-    def _draw_level_up(self) -> None:
-        """Pick-one-of-three perk cards."""
-        arcade.draw_lrbt_rectangle_filled(0, SCREEN_WIDTH, 0, SCREEN_HEIGHT, (10, 10, 20, 170))
-        self.clicks.add_modal()
-        cx = SCREEN_WIDTH / 2
-        rects = self._perk_card_rects()
-        top = rects[0][3]
-        draw_text(
-            f"LEVEL UP!  Level {self.player.level - self.pending_level_ups + 1}",
-            cx, top + 70, arcade.color.YELLOW, 30, anchor_x="center", bold=True,
-        )
-        sub = "Choose a perk"
-        if self.pending_level_ups > 1:
-            sub += f"  ({self.pending_level_ups - 1} more after this)"
-        draw_text(sub, cx, top + 35, (200, 200, 200), 16, anchor_x="center")
-
-        for i, (perk_id, (left, right, bottom, top_)) in enumerate(zip(self.perk_choices, rects)):
-            pdef = PERK_DEFS[perk_id]
-            selected = i == self.perk_selected
-            owned = self.player.perks.get(perk_id, 0)
-            hover = self.clicks.hovered(left, right, bottom, top_)
-            arcade.draw_lrbt_rectangle_filled(
-                left, right, bottom, top_, (40, 40, 62, 245) if hover else (25, 25, 40, 240)
-            )
-            arcade.draw_lrbt_rectangle_outline(
-                left, right, bottom, top_,
-                arcade.color.YELLOW if selected or hover else pdef.color,
-                4 if selected or hover else 2,
-            )
-            self.clicks.add(left, right, bottom, top_, ("perk", i))
-            mid = (left + right) / 2
-            draw_text(f"[{i + 1}]", left + 12, top_ - 28, (150, 150, 150), 13)
-            draw_text(pdef.name, mid, top_ - 70, pdef.color, 20,
-                             anchor_x="center", bold=True)
-            draw_text(
-                pdef.description, mid, top_ - 110, (220, 220, 220), 13,
-                anchor_x="center", multiline=True, width=int(right - left - 40), align="center",
-            )
-            if pdef.max_stacks > 1:
-                draw_text(
-                    f"Stacks: {owned} -> {owned + 1} / {pdef.max_stacks}",
-                    mid, bottom + 20, (150, 150, 170), 12, anchor_x="center",
-                )
-
-        draw_text(
-            "Click a card, press [1-3], or use [A/D] + [ENTER]",
-            cx, rects[0][2] - 40, (130, 130, 130), 14, anchor_x="center",
-        )
 
     def _draw_upgrade_menu(self) -> None:
         """Inventory screen, or the sword upgrade sub-menu."""
@@ -2006,6 +2010,8 @@ class GameView(arcade.View):
 
 # Keys 1-3 use the matching hotbar slot
 _HOTBAR_KEYS = [keys.KEY_1, keys.KEY_2, keys.KEY_3]
+# Ability slot keys, matching constants.ABILITY_KEY_LABELS
+_ABILITY_KEYS = [keys.Q, keys.E, keys.R, keys.F]
 
 
 class _ItemDrop:
