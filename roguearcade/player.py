@@ -291,6 +291,21 @@ class Player:
     # Actions
     # ------------------------------------------------------------------
 
+    def auto_attack(self, enemies: List["Enemy"]) -> None:
+        """Swing at the nearest enemy within sword reach (the sword attacks on its own)."""
+        if self.attack is not None and self.attack.alive:
+            return  # already swinging
+        reach = self.attack_range
+        best, best_gap = None, 0.0
+        for e in enemies:
+            if not e.alive or e.untargetable or e.ally:
+                continue
+            gap = math.hypot(e.x - self.x, e.y - self.y) - e.radius
+            if gap <= reach and (best is None or gap < best_gap):
+                best, best_gap = e, gap
+        if best is not None:
+            self.start_attack(best.x, best.y)
+
     def start_attack(self, target_x: float, target_y: float) -> None:
         """Begin a sword swing aimed at (target_x, target_y) in world coords."""
         if self.attack is not None and self.attack.alive:

@@ -42,7 +42,7 @@ Roguearcade is a top-down roguelike action game built with the Python `arcade` l
 
 The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call OpenGL error checking (`pyglet.options.debug_gl`), which otherwise costs a large share of each frame. All timing must use `dt`, never per-frame counts. `on_draw` skips enemies and allies outside the camera view (`Enemy.visual_radius`).
 
-`GameView` owns the update/draw loop. All game state lives on this class: player, enemies, items, world events, UI overlays. `on_update` returns early (the game pauses) while the upgrade menu, swap prompt or level-up cards are open. Otherwise it runs in this order: player update (movement + on_tick effects such as regen) → hazards → landmarks → world events → spawn → enemy AI → allies → abilities (`Player.update_abilities`: cooldowns, auto-casts, attachments) → combat → projectiles → death cleanup → item pickup → death check → camera.
+`GameView` owns the update/draw loop. All game state lives on this class: player, enemies, items, world events, UI overlays. The sword swings on its own: each frame `Player.auto_attack` starts a swing at the nearest targetable enemy within sword reach, unless a swing is still running. `on_update` returns early (the game pauses) while the upgrade menu, swap prompt or level-up cards are open. Otherwise it runs in this order: player update (movement + on_tick effects such as regen) → hazards → landmarks → world events → spawn → enemy AI → allies → abilities (`Player.update_abilities`: cooldowns, auto-casts, attachments) → combat → projectiles → death cleanup → item pickup → death check → camera.
 
 ### Module responsibilities
 
@@ -50,7 +50,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 - **`sword_view.py`** / **`sword_ui.py`** — The sword upgrade screen (`SwordUpgradeView`, input and buying) and its drawing (`draw_sword_menu`). It is only reachable from the death screen and spends the `DeathView`'s unspent XP.
 - **`inventory_ui.py`** — Pure drawing for the TAB inventory (slot list / item details / character sheet), the item swap prompt, and the upgrade arrows above items on the ground. Input for these stays in `GameView`.
 - **`comparison.py`** — `compare_item()` / `best_comparison()`: what equipping an item would do to the player's derived stats (`Player.stat_snapshot()`), including set tiers and curses, plus benefits and drawbacks gained or lost and an upgrade/downgrade/mixed verdict. The swap prompt, pickup notification, inventory upgrade preview and ground arrows all use it.
-- **`buttons.py`** — Immediate-mode clickable UI. While drawing, UI code calls `draw_button` / `draw_hover_frame`, which register a screen rect and an action tuple on a `ClickMap`. `GameView._on_click()` maps actions to the same methods the keyboard shortcuts call. Every clickable thing in the game goes through this, so new buttons must too. Overlays call `clicks.add_modal()` first so clicks don't fall through to the HUD, and clicks on a button never swing the sword.
+- **`buttons.py`** — Immediate-mode clickable UI. While drawing, UI code calls `draw_button` / `draw_hover_frame`, which register a screen rect and an action tuple on a `ClickMap`. `GameView._on_click()` maps actions to the same methods the keyboard shortcuts call. Every clickable thing in the game goes through this, so new buttons must too. Overlays call `clicks.add_modal()` first so clicks don't fall through to the HUD, The sword attacks on its own, so the mouse only clicks UI and aims abilities.
 - **`audio.py`** — `play(name, volume)` plays `assets/sounds/<name>.wav`, rate-limited per sound (`SOUND_MIN_INTERVAL`) and scaled by `SFX_VOLUME`. It does nothing if a file or the audio device is missing. Registries name their sounds (e.g. `AbilityDef.sound`). Test scripts set `audio.ENABLED = False`.
 - **`sprites.py`** — Shared cached sprite loader (`get_sprite`, `item_sprite`) for UI and drops.
 - **`ui_text.py`** — `draw_text`, a cached drop-in for `arcade.draw_text` (which lays text out again on every call and was the biggest per-frame cost). Use it for all UI text.
@@ -130,7 +130,7 @@ File names follow these conventions:
 
 ## Planning docs
 
-`IDEAS.md` is the feature backlog. `ideas.md` holds the original design brief: the sword persists, everything else is lost on death, and the controls are WASD plus mouse to attack.
+`IDEAS.md` is the feature backlog. `ideas.md` holds the original design brief: the sword persists, everything else is lost on death, and the controls are WASD plus mouse to attack (the sword now auto-attacks the nearest enemy instead).
 
 ## Design principles
 

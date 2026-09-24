@@ -325,8 +325,6 @@ class GameView(arcade.View):
         self.pending_swap: Optional[_ItemDrop] = None
         self.swap_slot: str = ""
 
-        # Mouse state (for continuous attacking)
-        self.mouse_held = False
         # Clickable UI regions of the last drawn frame
         self.clicks = ClickMap()
 
@@ -431,7 +429,7 @@ class GameView(arcade.View):
             self.player.move_right = False
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
-        # UI buttons first: a click on a button never swings the sword
+        # UI buttons (the sword swings on its own, so clicks only drive the UI)
         if button == arcade.MOUSE_BUTTON_LEFT:
             action = self.clicks.hit(x, y)
             if action is not None:
@@ -448,15 +446,6 @@ class GameView(arcade.View):
             if self.upgrade_open:
                 self.upgrade_open = False
                 return
-        if self.upgrade_open or self.pending_swap is not None or self.forge is not None:
-            return
-        if button == arcade.MOUSE_BUTTON_LEFT:
-            self.mouse_held = True
-            self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
-
-    def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
-        if button == arcade.MOUSE_BUTTON_LEFT:
-            self.mouse_held = False
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
         self.clicks.mouse_x, self.clicks.mouse_y = x, y
@@ -704,9 +693,8 @@ class GameView(arcade.View):
 
         dt = delta_time
 
-        # Continuous attack while mouse is held
-        if self.mouse_held:
-            self.player.start_attack(self.mouse_world_x, self.mouse_world_y)
+        # The sword swings on its own at the nearest enemy in reach
+        self.player.auto_attack(self.enemies)
 
         # Terrain (hazard slow, ice, pull), storms and enemy auras (Frost Aura elites)
         found = player_hazard(self.player.x, self.player.y)
