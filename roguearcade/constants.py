@@ -51,6 +51,8 @@ UNIQUE_COLOR = (255, 110, 60)  # name color for unique items
 UNIQUE_DROP_CHANCE_DEN = 0.25  # extra unique drop when a den is cleared
 UNIQUE_DROP_CHANCE_PORTAL = 0.5  # extra unique drop when a portal is cleared
 SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + distance)
+# Salvage picked-up items that are strictly worse than what fills every slot they fit
+AUTO_SALVAGE_DOWNGRADES = True
 PICKUP_RADIUS = 24  # base pickup reach beyond the player's radius
 
 # In-run leveling (see perks.py): level N -> N+1 costs BASE * GROWTH^(N-1) level XP.

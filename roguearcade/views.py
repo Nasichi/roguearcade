@@ -19,6 +19,7 @@ from roguearcade.biomes import (
     player_hazard,
 )
 from roguearcade.constants import (
+    AUTO_SALVAGE_DOWNGRADES,
     BLOOD_MOON_DURATION,
     BLOOD_MOON_INTERVAL,
     BLOOD_MOON_SPEED_BOOST,
@@ -52,7 +53,7 @@ from roguearcade.constants import (
 from roguearcade.consumables import CONSUMABLE_DEFS, roll_consumable
 from roguearcade.perks import PERK_DEFS, roll_perk_choices
 from roguearcade.buttons import ClickMap, draw_button, draw_hover_frame
-from roguearcade.comparison import best_comparison, compare_item
+from roguearcade.comparison import DOWNGRADE, best_comparison, compare_item
 from roguearcade.inventory_ui import (
     draw_drop_indicator,
     draw_inventory,
@@ -564,11 +565,8 @@ class GameView(arcade.View):
             drop.declined = True
             self.pending_swap = None
         elif choice == "salvage":
-            xp = self._salvage_value(drop.item)
-            self._gain_xp(xp)
-            drop.picked_up = True
             self.pending_swap = None
-            self._show_notification(f"Salvaged {drop.item.display_name}: +{xp} XP")
+            self._salvage(drop)
         elif choice == "other_slot":
             # Cycle which slot to compare/replace (e.g. Ring 1 / Ring 2)
             slots = self.equipment.slots_for(drop.item)
@@ -626,6 +624,14 @@ class GameView(arcade.View):
         bottom = SCREEN_HEIGHT / 2 - h / 2 - 20
         return [(left0 + i * (w + gap), left0 + i * (w + gap) + w, bottom, bottom + h)
                 for i in range(n)]
+
+    def _salvage(self, drop: "_ItemDrop", auto: bool = False) -> None:
+        """Turn a ground item into XP."""
+        xp = self._salvage_value(drop.item)
+        self._gain_xp(xp)
+        drop.picked_up = True
+        verb = "Auto-salvaged" if auto else "Salvaged"
+        self._show_notification(f"{verb} {drop.item.display_name}: +{xp} XP")
 
     def _salvage_value(self, item: Item) -> int:
         """XP for salvaging *item*: level x rarity, scaled like enemy XP by distance."""
@@ -830,6 +836,10 @@ class GameView(arcade.View):
                     self.equipment.equip(drop.item, free_slot)
                     drop.picked_up = True
                     self._show_item_equipped_notification(drop.item, cmp)
+                elif (AUTO_SALVAGE_DOWNGRADES
+                      and best_comparison(self.player, drop.item).verdict == DOWNGRADE):
+                    # Worse than the item in every slot it fits: nothing to decide
+                    self._salvage(drop, auto=True)
                 else:
                     # All compatible slots occupied — show swap prompt
                     self.pending_swap = drop
