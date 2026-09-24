@@ -588,6 +588,11 @@ class Item:
         return RARITY_DEFS[self.rarity]
 
     @property
+    def rarity_rank(self) -> int:
+        """Position in RARITY_ORDER: 0 = common, higher = rarer."""
+        return RARITY_ORDER.index(self.rarity)
+
+    @property
     def is_unique(self) -> bool:
         return self.template.unique
 

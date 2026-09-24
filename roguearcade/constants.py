@@ -56,6 +56,7 @@ RARITY_UNLOCK_WIDTH = 0.45  # how sharply a tier unlocks around its appears_at d
 RARITY_FADE = 0.12  # per-difficulty weight loss of uncommon items (common: double)
 SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + distance)
 # Salvage picked-up items that are strictly worse than what fills every slot they fit
+# (never ones rarer than an item they could replace)
 AUTO_SALVAGE_DOWNGRADES = True
 PICKUP_RADIUS = 24  # base pickup reach beyond the player's radius
 

@@ -632,6 +632,19 @@ class GameView(arcade.View):
         return [(left0 + i * (w + gap), left0 + i * (w + gap) + w, bottom, bottom + h)
                 for i in range(n)]
 
+    def _should_auto_salvage(self, item: Item) -> bool:
+        """True if *item* is strictly worse than the gear in every slot it fits.
+
+        Items rarer than anything they could replace are never auto-salvaged:
+        leveling them up may still be worth it.
+        """
+        if not AUTO_SALVAGE_DOWNGRADES:
+            return False
+        equipped = [self.equipment.slots[s] for s in self.equipment.slots_for(item)]
+        if any(cur is None or item.rarity_rank > cur.rarity_rank for cur in equipped):
+            return False
+        return best_comparison(self.player, item).verdict == DOWNGRADE
+
     def _salvage(self, drop: "_ItemDrop", auto: bool = False) -> None:
         """Turn a ground item into XP."""
         xp = self._salvage_value(drop.item)
@@ -843,9 +856,7 @@ class GameView(arcade.View):
                     self.equipment.equip(drop.item, free_slot)
                     drop.picked_up = True
                     self._show_item_equipped_notification(drop.item, cmp)
-                elif (AUTO_SALVAGE_DOWNGRADES
-                      and best_comparison(self.player, drop.item).verdict == DOWNGRADE):
-                    # Worse than the item in every slot it fits: nothing to decide
+                elif self._should_auto_salvage(drop.item):
                     self._salvage(drop, auto=True)
                 else:
                     # All compatible slots occupied — show swap prompt
