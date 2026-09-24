@@ -1,81 +1,54 @@
 # Roguearcade - Extension Ideas
 
-## Enemies
+# New content (prioritized)
 
-- **Boss enemies**: Every 2000 px from origin, spawn a boss with unique attack patterns (charge attack, AoE slam, minion summon). Drop guaranteed rare loot.
-- **Enemy variants**: Elite versions of existing enemies with a glow effect, extra stats, and a guaranteed item drop.
-- **Swarm enemies**: Tiny enemies (rats, insects) that spawn in packs of 10-15 with very low HP but overwhelm through numbers.
-- **Mimic**: An enemy disguised as an item drop that attacks when the player approaches.
-- **Necromancer**: Ranged enemy that resurrects nearby dead enemies as weaker versions.
+## Tier 1: mostly registry entries
 
-## Combat & Abilities
+### Abilities (`ABILITY_DEFS` + an `on_cast` hook in `effects.py`)
+- **Meteor**: an `Eruption` at the cursor that leaves a burning `GroundPatch`; +1 meteor at levels 3 and 5. Needs `hurts_player` / `hurts_enemies` flags on `Eruption`.
+- **Poison Cloud**: a lingering patch at the cursor that stacks poison. Needs an optional `status` on `GroundPatch`.
+- **Blink Strike**: teleport to the cursor (the Dash movement) and an `Explosion` at the landing spot. Level 5: kills reset the cooldown.
+- **Spirit Arrows** (passive, auto): homing player `Projectile`s at the nearest enemies. Needs a `homing` turn rate on `Projectile`.
+- **Frost Aura / Vampiric Aura** (passive): an `Aura` that slows enemies inside it, or heals per enemy inside it.
+- **Sentry Totem**: a stationary ally (`Enemy.make_ally`) with a new `turret` behavior that fires player projectiles.
+- **Time Warp**: slow every enemy on screen and halve hostile projectile speed for 3s.
+- **Healing Pulse**: heal a % of max HP, remove Chilled and grant a short Blessed.
 
-- **Dash / dodge roll**: Short invincible dash on spacebar with a cooldown. Could be upgradeable (distance, cooldown, damage trail).
-- **Secondary weapon slot**: Allow a secondary weapon (dagger for speed, hammer for AoE, spear for range) with right-click, each with different swing patterns.
-- **Sword skills tree**: Expand beyond lifesteal:
-  - **Cleave**: Attacks hit in a full 360 arc.
-  - **Crit chance**: Percentage chance for double damage with a screen flash.
-  - **Knockback**: Push enemies away on hit.
-  - **Chain lightning**: Damage jumps to a nearby enemy on kill.
-  - **Spin attack**: Hold attack to charge a 360 spin that costs HP.
-- **Combo system**: Successive hits within a window build a combo multiplier for XP and damage.
-- **Parry / block**: Timed button press when an enemy attacks to reflect damage and stun the enemy briefly.
+### Enemies (`ENEMY_TEMPLATES`, existing behaviors)
+- **Rat Swarm** (plains, forest): `pack_size` (8, 12), very low HP, overwhelms through numbers.
+- **Necromancer** (graveyard, `kite`): raises skeletons where enemies died near it, through `pending_spawns`. Kill priority.
+- **War Totem** (past the cave): stationary, gives nearby enemies the Hasted affix's speed. Kill priority.
+- **Mimic**: drawn as an item drop until the player comes within ~120 px, then chases. Vaults sometimes hold one. Drops a real item.
+- A second exclusive for the outer biomes: **Frost Archer** (Frozen Wastes, shots Chill), **Shadow Stalker** (Shadow Realm, invisible until close, `phase`), **Void Leech** (Abyss, drains spendable XP on hit).
 
+### Elite affixes (`AFFIX_DEFS`)
+- **Teleporting** (blinks next to the player), **Summoner** (spawns weak minions every few seconds), **Molten** (fire `TrailDef`), **Shielded** (frontal shield on any enemy).
 
-## Progression & Meta
+### Items and loot
+- **Frost Set / Void Set**: sets for the outer biomes (`ITEM_SETS`), dropping more often there.
+- **Enchantments**: Quickcast (lower cooldowns), Echo (chance to cast an ability twice), Spellblade (+% ability damage).
+- **Consumables**: Frost Bomb, Smoke Bomb (enemies lose track of you for 3s), Elixir of Fury (War Cry buff), Recall Scroll (teleport 2000 px toward the origin).
 
-- **Unlockable characters**: Each with a unique starting weapon and passive ability (e.g., a mage with projectile attacks, a rogue with stealth).
-- **Persistent currency**: Earn gold that persists across runs (alongside sword upgrades) to buy permanent passive buffs from a shop at spawn.
-- **Prestige system**: After reaching a distance milestone, reset sword upgrades for a permanent multiplier.
+## Tier 2: new small systems
+- **Ability-modifying items**: an `ability_mod` effect `{ability, param, add|mult}` applied on top of `AbilityDef.params_at()` ("Fireball: +2 projectiles", "Frost Nova: radius x1.5", "Dash ends in a Frost Nova"). Makes ability builds possible.
+- **Ability evolutions**: an `EVOLUTION_DEFS` registry. A level 5 ability plus its matching perk offers an evolution card in `roll_level_choices` (Fireball + Kindling -> Inferno Orb, Frost Nova + Frostbite -> Absolute Zero, Bone Army + Necromancy -> Legion, Orbiting Blades + Sharpened Edge -> Blade Storm).
+- **Guardian Shield** (passive: blocks one hit every N seconds) and a **Last Stand** perk. Both need a `before_damaged` hook that can cancel or reduce a hit.
+- **Landmarks** (`LANDMARK_DEFS`):
+  - **Bounty Board**: kill N of an enemy type within a time limit for loot.
+  - **Ability Tome**: learn a random ability or level an owned one.
+  - **Gambler's Idol**: spend XP to reroll an equipped item's rarity, up or down.
+  - **Captive**: free an ally that follows you for the rest of the run (`make_ally` with no lifetime).
+  - **Sealed Gate**: opened by a key that dens drop; holds a guaranteed unique.
+- **World events**:
+  - **Meteor Shower**: eruptions rain around the player for 20s and leave loot at a few impact sites.
+  - **Invasion**: a boss from an earlier biome comes back as a miniboss with an affix.
+  - **Elite Hunt**: a marked elite with a bounty and an edge-of-screen arrow.
 
-## Quality of Life & UI
-
-- **Damage numbers**: Floating numbers on hit showing damage dealt, color-coded for crits or lifesteal.
-- **Kill effects**: Small particle explosions or screen flash when enemies die.
-- **Settings menu**: Volume sliders, keybind remapping, resolution options.
-- **Inventory screen**: Visual grid showing all equipped items with detailed stat tooltips.
-
-## Multiplayer & Social
-
-- **Leaderboard**: Online high scores for distance, kills, and survival time.
-
-## World Events
-
-- **Blood moon**: Periodic event (every 5 minutes) where enemy spawn rate doubles and all enemies gain a speed boost for 30 seconds. Bonus XP during the event.
-- **Treasure goblin**: Rare fast-moving enemy that drops a shower of items if killed before it escapes.
-- **Portal event**: A rift opens leading to a small challenge arena; survive the waves for a guaranteed rare drop.
-
-## Visual Polish
-
-- **Directional lighting**: Light emanates from the player, casting shadows from enemies and landmarks.
-- **Weather effects**: Rain, snow, or dust storms in different biomes, with optional gameplay effects (rain = slippery movement).
-- **Trail effects**: Player leaves footprints or a fading trail; sword swings leave colored arcs that linger briefly.
-- **Enemy death animations**: Enemies fade, dissolve, or shatter instead of disappearing instantly.
-- **Day/night cycle**: Gradually shift ambient lighting; nighttime increases enemy spawn rates and activates special nocturnal enemies.
-
-# Player model
-- A player model so you can see all the equipped items on the model
-
-# small tweaks
-- if you pick up new items you see the effect of the items and your currently equipped one
-# Abilities (backlog)
-The starter set is implemented (see `abilities.py`): Dash, Fireball, Ground Slam, Frost Nova, Chain Lightning, Bone Army, War Cry, Orbiting Blades, Immolation, Thunderstrike.
-
-- **Meteor**: delayed impact at the cursor with a telegraph ring, leaves a lava patch. Needs `Explosion(delay=...)`.
-- **Blink Strike**: teleport to the cursor and damage enemies at the landing spot.
-- **Whirlwind**: spin for 1.5s, hitting everything around you while you move (a temporary `Aura`).
-- **Guardian Shield** (passive): blocks one hit every N seconds. Needs a `before_damaged` hook.
-- **Spirit Arrows** (passive, auto): homing arrows at the nearest enemy.
-- **Frost Aura / Vampiric Aura** (passive): slow nearby enemies, or heal per enemy in the aura.
-- **Sentry Totem**: place a turret that shoots player projectiles for 10s.
-- **Poison Cloud**: a lingering ground patch with stacking poison.
-- **Time Warp**: slow all enemies and projectiles on screen for 3s.
-- **Magnet Pulse**: pull all drops on screen to you and knock enemies back.
-- **Mirror Image**: a decoy that enemies target for a few seconds.
-- **Ricochet Dagger**: a projectile that bounces between enemies.
-- **Healing Pulse**: heal a % of max HP and cleanse hazard slows.
-- Items or unique affixes that modify abilities (e.g. "Fireball explodes twice").
-- Ability evolutions at max level combined with a matching perk.
+## Tier 3: bigger features
+- **Win condition**: killing The Devourer opens a **Heart of the World** at the rim; reaching it shows a victory screen with run stats (pairs with *Run records* below).
+- **Ascension levels**: a victory unlocks Ascension 1-10. Each level adds a rule (more elites, an extra affix, -25% healing, bosses enrage earlier) and is saved with the sword.
+- **Starting classes**: a `CLASS_DEFS` registry picked in the menu. Each class starts with one ability and one perk (Knight: War Cry + Toughness, Pyromancer: Fireball + Kindling, Necromancer: Bone Army + Necromancy). Killing bosses unlocks more classes.
+- **More uniques**: about 2 per biome (16 total instead of 8), most of them ability-modifying once `ability_mod` exists.
 
 # From the September 2026 review (not picked yet)
 - **Progression rebalance**: sword damage grows linearly (+3/level at level^1.4 cost) while enemy HP doubles every 1000 px, so the graveyard and lava are effectively out of reach (a lava skeleton has ~7,200 HP). Make sword damage compound (e.g. +6%/level), soften `DIFFICULTY_HP_SCALE` (~1.7), and give rarer items % damage.
@@ -84,3 +57,13 @@ The starter set is implemented (see `abilities.py`): Dash, Fireball, Ground Slam
 - **Navigation**: minimap corner and edge-of-screen arrows to the nearest landmarks, the portal, the treasure goblin and the active boss.
 - **Run records**: best distance, kills, level, time and bosses killed, saved with the sword; a run summary on the death screen and records in the main menu.
 - **Tech**: a pytest suite from the headless test scripts, split `views.py` (world events into their own module), and batched enemy rendering (SpriteList) to hold 240 FPS with 100 enemies on screen. This matters most in the outer areas: many elites (glow, aura, label) and fast enemies crowding the player drop the Abyss to ~90 FPS with 70 enemies on screen.
+
+# Other (not picked yet)
+- **Secondary weapon**: right-click dagger (fast), hammer (AoE) or spear (reach), each with its own swing pattern.
+- **Combo system**: hits within a short window build a damage and XP multiplier.
+- **Parry**: a well-timed button press reflects damage and stuns the attacker.
+- **Spin attack**: hold attack to charge a 360 spin that costs HP.
+- **Persistent currency**: gold that survives death, spent on permanent passives at spawn.
+- **Prestige**: past a distance milestone, reset sword upgrades for a permanent multiplier.
+- **Leaderboard**: online high scores for distance, kills and survival time.
+- **Visual polish**: directional lighting with shadows, footprints and lingering swing arcs, enemy death animations, a day/night cycle with nocturnal enemies.
