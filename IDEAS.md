@@ -77,7 +77,7 @@ The starter set is implemented (see `abilities.py`): Dash, Fireball, Ground Slam
 - Items or unique affixes that modify abilities (e.g. "Fireball explodes twice").
 - Ability evolutions at max level combined with a matching perk.
 
-# From the October 2026 review (not picked yet)
+# From the September 2026 review (not picked yet)
 - **Progression rebalance**: sword damage grows linearly (+3/level at level^1.4 cost) while enemy HP doubles every 1000 px, so the graveyard and lava are effectively out of reach (a lava skeleton has ~7,200 HP). Make sword damage compound (e.g. +6%/level), soften `DIFFICULTY_HP_SCALE` (~1.7), and give rarer items % damage.
 - **Game feel pack**: floating damage numbers, hit flash, knockback on every hit, screen shake on big hits and explosions, death puffs.
 - **Pause and settings**: ESC pause overlay (resume, settings, quit to menu); volume, auto-salvage toggle and FPS cap saved to `settings.json`.
