@@ -1011,67 +1011,121 @@ def make_item_necklace():
 
 # ── Landmark sprites (32×32) ────────────────────────────────────────
 
+LANDMARK_PALETTE = {
+    "S": (150, 150, 162),   # stone
+    "s": (110, 110, 124),   # dark stone
+    "C": (110, 240, 240),   # crystal
+    "W": (90, 170, 255),    # water
+    "w": (200, 235, 255),   # water shine
+    "L": (140, 90, 50),     # wood
+    "G": (236, 190, 70),    # gold
+    "K": (30, 24, 36),      # darkness
+    "R": (200, 30, 50),     # blood / red eyes
+    "Y": (255, 226, 90),    # candle flame
+    "P": (230, 226, 206),   # bone
+    "O": (255, 140, 40),    # forge fire
+    "o": (255, 220, 110),   # fire core
+    "I": (86, 90, 108),     # iron
+    "V": (96, 50, 130),     # cursed wood
+    "v": (190, 110, 255),   # curse glow
+}
+
+
+def _landmark(c: Canvas, name: str, flat: str = "") -> None:
+    save(c.render(LANDMARK_PALETTE, flat=flat, shadow=26), f"landmark_{name}")
+
+
 def make_landmark_shrine():
-    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    stone = (60, 200, 200)
-    dark = (40, 150, 150)
-    # Base pedestal
-    d.rectangle([6, 22, 26, 28], fill=dark)
-    d.rectangle([8, 20, 24, 22], fill=stone)
-    # Pillar
-    d.rectangle([13, 6, 19, 20], fill=stone)
-    # Cross top
-    d.rectangle([9, 4, 23, 8], fill=stone)
-    d.rectangle([14, 0, 18, 10], fill=stone)
-    # Glow
-    d.ellipse([10, 10, 22, 22], fill=(60, 220, 220, 60))
-    save(img, "landmark_shrine")
+    c = Canvas()
+    c.rect((6, 24, 25, 27), "s")
+    c.rect((9, 21, 22, 24), "S")
+    c.rect((12, 9, 19, 21), "S")
+    c.rect((10, 7, 21, 9), "s")
+    c.poly([(15, 0), (19, 4), (16, 8), (15, 8), (12, 4)], "C")
+    c.px([(14, 2), (14, 3)], "w")
+    c.line([(14, 12), (14, 18)], "s")
+    _landmark(c, "shrine", flat="Cw")
 
 
 def make_landmark_vault():
-    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    gold = (220, 200, 60)
-    wood = (140, 90, 40)
-    dark = (100, 60, 20)
-    # Chest body
-    d.rectangle([4, 14, 28, 28], fill=wood)
-    # Chest lid
-    d.rectangle([4, 10, 28, 16], fill=(160, 110, 50))
-    d.arc([4, 4, 28, 18], 180, 360, fill=dark, width=2)
-    # Metal bands
-    d.rectangle([4, 14, 28, 16], fill=dark)
-    d.rectangle([4, 22, 28, 24], fill=dark)
-    # Lock
-    d.rectangle([13, 16, 19, 22], fill=gold)
-    d.rectangle([14, 17, 18, 21], fill=(40, 30, 10))
-    # Sparkle
-    d.point([8, 8], fill=(255, 255, 200))
-    d.point([24, 6], fill=(255, 255, 200))
-    save(img, "landmark_vault")
+    c = Canvas()
+    c.rrect((4, 9, 27, 16), 3, "L")
+    c.rect((4, 15, 27, 27), "L")
+    c.rect((4, 15, 27, 16), "G")
+    c.rect((4, 25, 27, 26), "G")
+    c.rect((9, 9, 10, 27), "G")
+    c.rect((21, 9, 22, 27), "G")
+    c.rect((13, 14, 18, 20), "G")
+    c.rect((15, 16, 16, 18), "K")
+    c.px([(6, 5), (25, 3), (27, 7)], "Y")
+    _landmark(c, "vault", flat="KY")
 
 
 def make_landmark_den():
-    img = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    bone = (200, 60, 60)
-    dark = (150, 40, 40)
-    # Cave mouth shape
-    d.ellipse([2, 8, 30, 30], fill=dark)
-    d.ellipse([4, 10, 28, 28], fill=(40, 20, 20))
-    # Skull decoration
-    d.ellipse([10, 2, 22, 14], fill=bone)
-    # Eye sockets
-    d.rectangle([12, 6, 15, 10], fill=(40, 20, 20))
-    d.rectangle([17, 6, 20, 10], fill=(40, 20, 20))
-    # Teeth
-    d.polygon([(12, 12), (13, 15), (14, 12)], fill=bone)
-    d.polygon([(18, 12), (19, 15), (20, 12)], fill=bone)
-    # Red glow from inside
-    d.ellipse([10, 16, 22, 26], fill=(100, 20, 10, 80))
-    save(img, "landmark_den")
+    c = Canvas()
+    c.ellipse((2, 8, 29, 29), "s")
+    c.ellipse((7, 13, 24, 29), "K")
+    c.rect((7, 24, 24, 29), "K")
+    c.px([(12, 20), (13, 20), (18, 20), (19, 20)], "R")
+    c.ellipse((10, 1, 21, 11), "P")
+    c.rect((13, 9, 18, 12), "P")
+    c.rect((12, 4, 14, 6), "K")
+    c.rect((17, 4, 19, 6), "K")
+    c.px([(14, 11), (16, 11)], "K")
+    _landmark(c, "den", flat="KR")
 
+
+def make_landmark_fountain():
+    c = Canvas()
+    c.ellipse((2, 17, 29, 28), "S")
+    c.ellipse((5, 18, 26, 25), "W")
+    c.rect((13, 8, 18, 20), "S")
+    c.ellipse((9, 5, 22, 11), "S")
+    c.ellipse((11, 6, 20, 9), "W")
+    c.line([(15, 1), (15, 5)], "w")
+    c.line([(12, 3), (9, 12)], "W")
+    c.line([(19, 3), (22, 12)], "W")
+    c.px([(8, 21), (21, 20), (24, 22)], "w")
+    _landmark(c, "fountain", flat="Ww")
+
+
+def make_landmark_altar():
+    c = Canvas()
+    c.rect((4, 22, 27, 27), "s")
+    c.rect((6, 13, 25, 22), "S")
+    c.rect((3, 10, 28, 13), "S")
+    c.ellipse((10, 9, 21, 12), "R")
+    c.line([(13, 13), (13, 18)], "R")
+    for x in (4, 26):
+        c.rect((x, 5, x + 1, 9), "P")
+        c.px([(x, 3), (x + 1, 4), (x, 4)], "Y")
+    _landmark(c, "altar", flat="RY")
+
+
+def make_landmark_forge():
+    c = Canvas()
+    c.rrect((3, 3, 28, 20), 3, "s")
+    c.ellipse((8, 6, 23, 17), "K")
+    c.ellipse((10, 9, 21, 17), "O")
+    c.ellipse((13, 12, 18, 17), "o")
+    c.rect((6, 19, 25, 21), "I")
+    c.poly([(5, 21), (26, 21), (22, 24), (9, 24)], "I")
+    c.rect((12, 24, 19, 27), "I")
+    c.rect((9, 27, 22, 28), "I")
+    _landmark(c, "forge", flat="Oo")
+
+
+def make_landmark_cursed_chest():
+    c = Canvas()
+    c.rrect((4, 9, 27, 16), 3, "V")
+    c.rect((4, 15, 27, 27), "V")
+    c.rect((4, 15, 27, 16), "I")
+    c.line([(4, 18), (27, 26)], "I", width=2)
+    c.line([(27, 18), (4, 26)], "I", width=2)
+    c.ellipse((12, 16, 19, 23), "K")
+    c.ellipse((14, 18, 17, 21), "v")
+    c.px([(8, 4), (22, 2), (26, 6), (5, 7)], "v")
+    _landmark(c, "cursed_chest", flat="Kv")
 
 
 # ── Ability icons (24×24) ────────────────────────────────────────────
@@ -1268,6 +1322,10 @@ if __name__ == "__main__":
     make_landmark_shrine()
     make_landmark_vault()
     make_landmark_den()
+    make_landmark_fountain()
+    make_landmark_altar()
+    make_landmark_forge()
+    make_landmark_cursed_chest()
     make_potion_health()
     make_potion_haste()
     make_potion_aegis()

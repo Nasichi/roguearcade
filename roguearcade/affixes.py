@@ -58,9 +58,12 @@ def elite_chance(difficulty: float) -> float:
     return min(ELITE_MAX_CHANCE, ELITE_BASE_CHANCE + ELITE_CHANCE_PER_DIFFICULTY * difficulty)
 
 
-def roll_affixes(difficulty: float) -> List[str]:
-    """Return affix ids for a new enemy (empty list = not an elite)."""
-    if random.random() > elite_chance(difficulty):
+def roll_affixes(difficulty: float, force: bool = False) -> List[str]:
+    """Return affix ids for a new enemy (empty list = not an elite).
+
+    *force* always makes an elite (e.g. a cursed chest ambush).
+    """
+    if not force and random.random() > elite_chance(difficulty):
         return []
     count = min(len(AFFIX_DEFS), 1 + int(difficulty // ELITE_EXTRA_AFFIX_EVERY))
     return random.sample(list(AFFIX_DEFS), count)

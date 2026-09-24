@@ -55,6 +55,12 @@ UNIQUE_DROP_CHANCE_PORTAL = 0.5  # extra unique drop when a portal is cleared
 RARITY_UNLOCK_WIDTH = 0.45  # how sharply a tier unlocks around its appears_at difficulty
 RARITY_FADE = 0.12  # per-difficulty weight loss of uncommon items (common: double)
 BULK_UPGRADE_LEVELS = 10  # levels bought by the bulk upgrade buttons (items, sword stats)
+# Landmarks (see landmarks.py): at most one per cell, placed from a per-run seed
+LANDMARK_CELL_SIZE = 1100
+LANDMARK_CHANCE = 0.3  # chance a cell has a landmark
+LANDMARK_MIN_DISTANCE = 600  # none this close to the spawn
+FORGE_RARITY_COST = 150  # XP x (rarity rank + 1) x distance scaling
+FORGE_REROLL_COST = 60  # XP x distance scaling
 SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + distance)
 # Salvage picked-up items that are strictly worse than what fills every slot they fit
 # (never ones rarer than an item they could replace)

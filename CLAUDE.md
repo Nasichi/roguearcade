@@ -68,7 +68,9 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 - **`consumables.py`** — `CONSUMABLE_DEFS` for potions and bombs. Their effects run through the `on_use` hook when used from the 3-slot hotbar (`Player.hotbar`, keys 1–3).
 - **`items.py`** — Item templates, rarity/enchantment/curse/set systems, Equipment container, SwordUpgrades (persistent). Add new items by adding to `ITEM_TEMPLATES`.
 - **`combat.py`** — `SwordAttack` arc-based melee hit detection and rendering.
-- **`biomes.py`** — Concentric ring biomes, environmental hazards (cell-based procedural), landmarks (shrine/vault/den).
+- **`biomes.py`** — Concentric ring biomes and environmental hazards (cell-based procedural).
+- **`landmarks.py`** — `LANDMARK_DEFS` (Shrine, Vault, Monster Den, Fountain, Blood Altar, Forge, Cursed Chest) and `LandmarkMap`: at most one landmark per `LANDMARK_CELL_SIZE` cell, placed from a random per-run seed and cached so `used` sticks. A landmark triggers when the player steps onto it (again only after leaving). Its `activate(game, lm)` handler, plus `on_cleared` for wave landmarks, work through GameView's public API: `notify`, `gain_xp`, `drop_loot`, `drop_unique`, `start_wave`, `open_forge`. Also holds the forge rules (rarity raise, enchantment reroll).
+- **`forge_ui.py`** — The forge overlay (pauses the game like the swap prompt).
 - **`constants.py`** — All tuning numbers, slot definitions, colors, paths.
 - **`persistence.py`** — JSON save/load for sword upgrades only (survives death).
 
@@ -81,7 +83,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 **World output**: enemies return new world objects from `update()`. Player effects hand theirs to `Player.emit()` (explosions, ground patches, beams, raised allies). `GameView._add_world_object()` routes both. `Explosion` and `GroundPatch` have `hurts_player`/`hurts_enemies` flags, and an `Explosion` can apply a `status` to the enemies it hits. A `Projectile` with `hostile=False` is a player shot: it hits enemies (shields block it from the front) and can pierce, apply a status or explode. Allies (`Enemy.make_ally`) live in `GameView.allies`: they chase the nearest hostile and expire after their lifetime.
 
-**Loot**: build normal loot pools with `droppable_template_ids()`, which excludes swords and unique items. Uniques (`ItemTemplate.unique`) only drop through `GameView._drop_unique()` when a den or portal is cleared. A curse with `lift_after_kills` counts kills through `Equipment.register_kill()`; when it lifts, the item keeps its boosted stats. Declining a swap with X salvages the item for XP. When every slot an item fits is full and `best_comparison` rates it a `DOWNGRADE` (worse in something, better in nothing), pickup salvages it without asking (`AUTO_SALVAGE_DOWNGRADES`, `GameView._should_auto_salvage`). An item rarer than any item it could replace always gets the prompt instead.
+**Loot**: build normal loot pools with `droppable_template_ids()`, which excludes swords and unique items. Uniques (`ItemTemplate.unique`) only drop through `GameView.drop_unique()` when a den, cursed chest or portal is cleared. `GameView.drop_loot()` scatters random items with a rarity bonus and curse chance (vaults, altars, wave rewards). A curse with `lift_after_kills` counts kills through `Equipment.register_kill()`; when it lifts, the item keeps its boosted stats. Declining a swap with X salvages the item for XP. When every slot an item fits is full and `best_comparison` rates it a `DOWNGRADE` (worse in something, better in nothing), pickup salvages it without asking (`AUTO_SALVAGE_DOWNGRADES`, `GameView._should_auto_salvage`). An item rarer than any item it could replace always gets the prompt instead.
 
 **Slots**: an equipment slot can accept another slot's item type through `SLOT_ACCEPTS` (`ring2` holds rings). Use `Equipment.slots_for(item)` / `free_slot_for(item)` rather than `equipment.get(item.slot)`, since `item.slot` is the item type, not necessarily the slot it's equipped in.
 
@@ -95,7 +97,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 **Item stats**: `Item.stat` = base × `stat_multiplier` + growth × `growth_multiplier` × (level − 1), both from the rarity. Growth rises much faster than the base (legendary 4.6× vs 2.2×), so leveling a rare find from level 1 soon overtakes a well-leveled common one.
 
-**XP and levels**: always grant XP through `GameView._gain_xp()`. It adds spendable `player.xp` and also advances the in-run level (`Player.add_level_xp`), so spending XP never loses levels. Level XP is divided by the distance XP multiplier, so level-up pacing is the same at any distance. Tune it with `LEVEL_BASE_XP` / `LEVEL_XP_GROWTH`. Each level-up queues a pick-1-of-3 card overlay (`level_choices`: perks and abilities), which pauses the game and opens once no other overlay is up. While an ability slot is free, at least one card is an ability.
+**XP and levels**: always grant XP through `GameView.gain_xp()`. It adds spendable `player.xp` and also advances the in-run level (`Player.add_level_xp`), so spending XP never loses levels. Level XP is divided by the distance XP multiplier, so level-up pacing is the same at any distance. Tune it with `LEVEL_BASE_XP` / `LEVEL_XP_GROWTH`. Each level-up queues a pick-1-of-3 card overlay (`level_choices`: perks and abilities), which pauses the game and opens once no other overlay is up. While an ability slot is free, at least one card is an ability.
 
 **Upgrades**: items and sword stats are leveled with spendable XP, one level at a time or `BULK_UPGRADE_LEVELS` (10) at once (the second button, or SHIFT+ENTER). A bulk upgrade only happens if the XP covers all of its levels; `Item.upgrade_cost(levels)` / `SwordUpgrades.stat_upgrade_cost(name, levels)` give the total.
 
@@ -119,7 +121,7 @@ File names follow these conventions:
 - Consumables: `ConsumableDef.sprite_name`.
 - Abilities: `ability_<ability id>.png` (24×24 icons for the ability bar).
 - Sword swing: `sword_blade.png`, drawn tip-up. `SwordAttack.draw` rotates it to the swing's leading edge and scales it uniformly so its length equals the reach (keep it pixelated; arcade rotates textures clockwise).
-- Landmarks: `landmark_<type>.png`. These are generated, but the game doesn't load them yet. Landmarks are drawn with shapes in `_draw_landmarks`.
+- Landmarks: `landmark_<landmark id>.png`, drawn by `Landmark.draw` (greyed once used).
 
 ## Planning docs
 

@@ -12,9 +12,7 @@ import arcade.key as keys
 from roguearcade.areas import Beam, Explosion, GroundPatch
 from roguearcade.biomes import (
     HAZARD_RADIUS,
-    Landmark,
     biome_at,
-    generate_landmarks,
     get_visible_hazards,
     player_hazard,
 )
@@ -64,6 +62,16 @@ from roguearcade.ui_text import draw_text
 from roguearcade.abilities import ABILITY_DEFS
 from roguearcade.ability_ui import bar_width, draw_ability_bar
 from roguearcade.levelup_ui import draw_level_up
+from roguearcade.forge_ui import draw_forge, forge_items
+from roguearcade.landmarks import (
+    Landmark,
+    LandmarkMap,
+    can_raise_rarity,
+    forge_rarity_cost,
+    forge_reroll_cost,
+    raise_rarity,
+    reroll_enchantment,
+)
 from roguearcade.sword_ui import draw_sword_menu, menu_entries as sword_menu_entries
 from roguearcade.combat import SwordAttack
 from roguearcade.enemies import (
@@ -74,7 +82,9 @@ from roguearcade.enemies import (
     difficulty_at,
     spawn_enemies,
 )
+from roguearcade.affixes import roll_affixes
 from roguearcade.items import (
+    CURSE_CHANCE,
     ENEMY_DROP_TABLE,
     Equipment,
     ITEM_SETS,
@@ -303,12 +313,16 @@ class GameView(arcade.View):
         self.mouse_world_x = 0.0
         self.mouse_world_y = 0.0
 
-        # Biome / world systems
-        self.landmarks: List[Landmark] = generate_landmarks()
+        # Biome / world systems.  Landmarks are procedural: a new map every run.
+        self.landmarks = LandmarkMap(random.randrange(2**31))
+        self.landmark_inside: Optional[Landmark] = None  # landmark the player stands on
         self.hazard_damage_timer: float = 0.0
-        # For den landmarks: track active den waves
-        self.active_den: Optional[Landmark] = None
-        self.den_enemies_remaining: int = 0
+        # Landmark waves (dens, cursed chests): on_cleared runs when all are gone
+        self.active_wave: Optional[Landmark] = None
+        self.wave_remaining: int = 0
+        # Forge overlay (open while forge is set)
+        self.forge: Optional[Landmark] = None
+        self.forge_selected = 0
         # Notification text (e.g., "Healed at shrine!")
         self.notification_text: str = ""
         self.notification_timer: float = 0.0
@@ -345,6 +359,10 @@ class GameView(arcade.View):
         # Item swap prompt
         if self.pending_swap is not None:
             self._handle_swap_input(key)
+            return
+
+        if self.forge is not None:
+            self._handle_forge_input(key)
             return
 
         if key == keys.TAB:
@@ -400,7 +418,7 @@ class GameView(arcade.View):
                 else:
                     self.upgrade_open = False
                 return
-        if self.upgrade_open or self.pending_swap is not None:
+        if self.upgrade_open or self.pending_swap is not None or self.forge is not None:
             return
         if button == arcade.MOUSE_BUTTON_LEFT:
             self.mouse_held = True
@@ -464,6 +482,45 @@ class GameView(arcade.View):
         elif key in (keys.RETURN, keys.SPACE):
             self._buy_sword_entry(self.sword_submenu_selected, levels)
 
+    def _handle_forge_input(self, key: int) -> None:
+        n = len(forge_items(self.player))
+        if key in (keys.ESCAPE, keys.BACKSPACE):
+            self.forge = None
+        elif n and key in (keys.UP, keys.W):
+            self.forge_selected = (self.forge_selected - 1) % n
+        elif n and key in (keys.DOWN, keys.S):
+            self.forge_selected = (self.forge_selected + 1) % n
+        elif key == keys.KEY_1:
+            self._forge_action("raise", self.forge_selected)
+        elif key == keys.KEY_2:
+            self._forge_action("reroll", self.forge_selected)
+
+    def _forge_action(self, action: str, index: int) -> None:
+        """Raise the rarity of / reroll the enchantment of forge item *index*."""
+        items = forge_items(self.player)
+        if self.forge is None or not 0 <= index < len(items):
+            return
+        _, item = items[index]
+        difficulty = self.forge.difficulty
+        if action == "raise":
+            if not can_raise_rarity(item):
+                return
+            cost = forge_rarity_cost(item, difficulty)
+        else:
+            cost = forge_reroll_cost(item, difficulty)
+        if self.player.xp < cost:
+            return
+        self.player.xp -= cost
+        if action == "raise":
+            raise_rarity(item)
+            self.notify(f"Forge: {item.name} is now {item.rarity_label}!")
+        else:
+            reroll_enchantment(item)
+            self.notify(f"Forge: {item.name} is now {item.display_name}")
+        audio.play("forge")
+        self.forge.used = True
+        self.forge = None
+
     def _handle_swap_input(self, key: int) -> None:
         """Handle input for the item swap prompt."""
         choice = {keys.Y: "equip", keys.N: "leave", keys.ESCAPE: "leave",
@@ -507,6 +564,12 @@ class GameView(arcade.View):
             self._swap_choice(*args)
         elif kind == "level_choice" and self.level_choices:
             self._pick_level_choice(*args)
+        elif kind == "forge_select":
+            self.forge_selected = args[0]
+        elif kind == "forge" and self.forge is not None:
+            self._forge_action(*args)
+        elif kind == "forge_close":
+            self.forge = None
 
     def _toggle_inventory(self) -> None:
         self.upgrade_open = not self.upgrade_open
@@ -569,7 +632,7 @@ class GameView(arcade.View):
     # XP, leveling and perks
     # ------------------------------------------------------------------
 
-    def _gain_xp(self, amount: int) -> None:
+    def gain_xp(self, amount: int) -> None:
         """Grant spendable XP; it also counts toward the in-run level.
 
         Level XP is normalized by the distance XP multiplier, so level-up
@@ -598,13 +661,13 @@ class GameView(arcade.View):
             self.player.learn_ability(choice_id)
             name = ABILITY_DEFS[choice_id].name
             if is_new:
-                self._show_notification(f"Ability learned: {name}")
+                self.notify(f"Ability learned: {name}")
             else:
                 level = self.player.ability(choice_id).level
-                self._show_notification(f"{name} reached level {level}")
+                self.notify(f"{name} reached level {level}")
         else:
             self.player.add_perk(choice_id)
-            self._show_notification(f"Perk gained: {PERK_DEFS[choice_id].name}")
+            self.notify(f"Perk gained: {PERK_DEFS[choice_id].name}")
         self.pending_level_ups -= 1
         self.level_choices = []
         if self.pending_level_ups > 0:
@@ -637,11 +700,11 @@ class GameView(arcade.View):
     def _salvage(self, drop: "_ItemDrop", auto: bool = False) -> None:
         """Turn a ground item into XP."""
         xp = self._salvage_value(drop.item)
-        self._gain_xp(xp)
+        self.gain_xp(xp)
         audio.play("pickup")
         drop.picked_up = True
         verb = "Auto-salvaged" if auto else "Salvaged"
-        self._show_notification(f"{verb} {drop.item.display_name}: +{xp} XP")
+        self.notify(f"{verb} {drop.item.display_name}: +{xp} XP")
 
     def _salvage_value(self, item: Item) -> int:
         """XP for salvaging *item*: level x rarity, scaled like enemy XP by distance."""
@@ -653,15 +716,16 @@ class GameView(arcade.View):
     def _use_hotbar(self, index: int) -> None:
         used = self.player.use_hotbar(index)
         if used is not None:
-            self._show_notification(f"Used {CONSUMABLE_DEFS[used].name}")
+            self.notify(f"Used {CONSUMABLE_DEFS[used].name}")
 
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
 
     def on_update(self, delta_time: float) -> None:
-        if self.upgrade_open or self.pending_swap is not None or self.level_choices:
-            return  # pause while upgrading, swap prompt, or level-up choice
+        if (self.upgrade_open or self.pending_swap is not None or self.level_choices
+                or self.forge is not None):
+            return  # pause while a menu, prompt, level-up choice or the forge is open
 
         dt = delta_time
 
@@ -724,7 +788,7 @@ class GameView(arcade.View):
                 self._spawn_treasure_goblin()
             # Chance to spawn portal
             if (self.portal is None and self.portal_cooldown <= 0
-                    and self.active_den is None
+                    and self.active_wave is None
                     and random.random() < PORTAL_SPAWN_CHANCE):
                 self._spawn_portal()
             despawn_far_enemies(self.enemies, self.player.x, self.player.y)
@@ -789,11 +853,11 @@ class GameView(arcade.View):
                 self.player.on_kill(enemy, self.enemies)
                 audio.play("kill", 0.6)
                 for item in self.equipment.register_kill():
-                    self._show_notification(
+                    self.notify(
                         f"The curse on {item.name} lifted! It is now {item.display_name}"
                     )
                 self._try_drop_consumable(enemy)
-                self._gain_xp(int(enemy.xp_reward * xp_mult))
+                self.gain_xp(int(enemy.xp_reward * xp_mult))
                 self.enemies_killed += 1
                 # Treasure goblin killed — drops a shower of items
                 if is_goblin:
@@ -802,14 +866,14 @@ class GameView(arcade.View):
                     self._try_drop_item(enemy, guaranteed=enemy.is_elite)
                 spawned.extend(enemy.split_children())
             elif is_goblin:
-                self._show_notification("The Treasure Goblin escaped!")
+                self.notify("The Treasure Goblin escaped!")
             if is_goblin:
                 self.treasure_goblin = None
             # Track den wave
-            if self.active_den is not None and enemy.is_den_spawn:
-                self.den_enemies_remaining -= 1
-                if self.den_enemies_remaining <= 0:
-                    self._complete_den()
+            if self.active_wave is not None and enemy.is_wave_spawn:
+                self.wave_remaining -= 1
+                if self.wave_remaining <= 0:
+                    self._complete_wave()
             # Track portal wave
             if self.portal is not None and enemy.is_portal_spawn:
                 self.portal_enemies_remaining -= 1
@@ -859,7 +923,7 @@ class GameView(arcade.View):
         self.item_drops = [d for d in self.item_drops if not d.picked_up]
 
         # Offer level-up cards once no other overlay is open
-        if self.pending_level_ups > 0 and self.pending_swap is None:
+        if self.pending_level_ups > 0 and self.pending_swap is None and self.forge is None:
             self._open_level_up()
 
         # Check death
@@ -1006,7 +1070,7 @@ class GameView(arcade.View):
     def _equipped_template_ids(self) -> set:
         return {item.template_id for _, item in self.equipment.equipped_items()}
 
-    def _drop_unique(self, x: float, y: float, chance: float) -> bool:
+    def drop_unique(self, x: float, y: float, chance: float) -> bool:
         """With *chance*, drop a unique item not already equipped.  Returns True if dropped."""
         if random.random() >= chance:
             return False
@@ -1057,103 +1121,73 @@ class GameView(arcade.View):
         self.window.show_view(DeathView(self.total_xp_earned, self.enemies_killed))
 
     def _check_landmarks(self) -> None:
-        """Check if the player is near any unused landmark and trigger it."""
-        if self.active_den is not None:
-            return  # don't trigger landmarks during a den wave
+        """Trigger a landmark when the player steps onto it (again, after leaving)."""
+        if self.active_wave is not None:
+            return  # don't trigger landmarks during a landmark wave
+        px, py, pr = self.player.x, self.player.y, self.player.radius
+        touching = next(
+            (lm for lm in self.landmarks.near(px, py, pr + 100)
+             if not lm.used and math.hypot(lm.x - px, lm.y - py) < lm.defn.radius + pr),
+            None,
+        )
+        if touching is not None and touching is not self.landmark_inside:
+            audio.play(touching.defn.sound)
+            touching.defn.activate(self, touching)
+        self.landmark_inside = touching
 
-        for lm in self.landmarks:
-            if lm.used:
-                continue
-            dist = math.hypot(lm.x - self.player.x, lm.y - self.player.y)
-            if dist < lm.defn.radius + self.player.radius:
-                self._activate_landmark(lm)
-                break
+    def _complete_wave(self) -> None:
+        """All enemies of a landmark wave are gone: hand out its reward."""
+        lm = self.active_wave
+        self.active_wave = None
+        if lm is not None and lm.defn.on_cleared is not None:
+            lm.defn.on_cleared(self, lm)
 
-    def _activate_landmark(self, lm: Landmark) -> None:
-        """Trigger a landmark's effect."""
-        ltype = lm.defn.landmark_type
+    # ------------------------------------------------------------------
+    # World API used by landmark handlers (see landmarks.py)
+    # ------------------------------------------------------------------
 
-        if ltype == "shrine":
-            # Full heal + cleanse one cursed item
-            self.player.health = self.player.max_health
-            cleansed = self.equipment.cleanse_one()
-            lm.used = True
-            if cleansed:
-                self._show_notification(f"Shrine: Healed + cleansed {cleansed.name}!")
-            else:
-                self._show_notification("Shrine: Health restored!")
+    def drop_loot(self, x: float, y: float, count: int, rarity_bonus: float = 0.0,
+                  level: int = 1, curse_chance: float = CURSE_CHANCE) -> None:
+        """Scatter *count* random non-equipped items around (x, y).
 
-        elif ltype == "vault":
-            # Drop 2-3 items with higher rarity chance
-            lm.used = True
-            num_drops = random.randint(2, 3)
-            equipped_tids = {
-                item.template_id for _, item in self.equipment.equipped_items()
-            }
-            candidates = droppable_template_ids(equipped_tids)
-            diff = difficulty_at(lm.x, lm.y)
-            for i in range(min(num_drops, len(candidates))):
-                tid = random.choice(candidates)
-                candidates.remove(tid)
-                item = Item(
-                    template_id=tid, level=1,
-                    rarity=roll_rarity(diff + 2),  # vault items have boosted rarity
-                    enchantment=roll_enchantment(),
-                )
-                offset_angle = random.uniform(0, 2 * math.pi)
-                ox = lm.x + math.cos(offset_angle) * 30
-                oy = lm.y + math.sin(offset_angle) * 30
-                self.item_drops.append(_ItemDrop(ox, oy, item))
-            self._show_notification("Vault: Treasure found!")
+        Rarity rolls as if *rarity_bonus* further out; each item is cursed
+        with *curse_chance*.
+        """
+        candidates = droppable_template_ids(self._equipped_template_ids())
+        diff = difficulty_at(x, y)
+        for tid in random.sample(candidates, min(count, len(candidates))):
+            item = Item(template_id=tid, level=level,
+                        rarity=roll_rarity(diff + rarity_bonus),
+                        enchantment=roll_enchantment())
+            curse = roll_curse(curse_chance)
+            if curse is not None:
+                item.cursed = True
+                item.curse_penalty = curse
+            a = random.uniform(0, 2 * math.pi)
+            d = random.uniform(20, 50)
+            self.item_drops.append(_ItemDrop(x + math.cos(a) * d, y + math.sin(a) * d, item))
 
-        elif ltype == "den":
-            # Spawn a wave of enemies around the den
-            lm.used = True
-            self.active_den = lm
-            wave_size = random.randint(6, 10)
-            self.den_enemies_remaining = wave_size
-            diff = difficulty_at(lm.x, lm.y)
-            biome = biome_at(lm.x, lm.y)
-            for _ in range(wave_size):
-                angle = random.uniform(0, 2 * math.pi)
-                d = random.uniform(60, 120)
-                ex = lm.x + math.cos(angle) * d
-                ey = lm.y + math.sin(angle) * d
-                tid = choose_template(diff, biome.enemy_weights)
-                enemy = Enemy(tid, ex, ey, diff)
-                enemy.is_den_spawn = True
-                self.enemies.append(enemy)
-            self._show_notification("Monster Den: Defeat all enemies!")
+    def start_wave(self, lm: Landmark, count: int, elite: bool = False) -> None:
+        """Spawn a wave around *lm*; its on_cleared runs once every wave enemy is gone."""
+        self.active_wave = lm
+        self.wave_remaining = count
+        diff = difficulty_at(lm.x, lm.y)
+        biome = biome_at(lm.x, lm.y)
+        for _ in range(count):
+            a = random.uniform(0, 2 * math.pi)
+            d = random.uniform(60, 120)
+            enemy = Enemy(choose_template(diff, biome.enemy_weights),
+                          lm.x + math.cos(a) * d, lm.y + math.sin(a) * d, diff)
+            if elite:
+                enemy.make_elite(roll_affixes(diff, force=True))
+            enemy.is_wave_spawn = True
+            self.enemies.append(enemy)
 
-    def _complete_den(self) -> None:
-        """Called when all den wave enemies are defeated."""
-        den = self.active_den
-        self.active_den = None
-        if den is None:
-            return
-        # Guaranteed item drop
-        equipped_tids = {
-            item.template_id for _, item in self.equipment.equipped_items()
-        }
-        candidates = droppable_template_ids(equipped_tids)
-        if candidates:
-            tid = random.choice(candidates)
-            diff = difficulty_at(den.x, den.y)
-            item = Item(
-                template_id=tid,
-                level=max(1, int(math.hypot(den.x, den.y) / 1000)),
-                rarity=roll_rarity(diff + 1),  # den rewards slightly boosted rarity
-                enchantment=roll_enchantment(),
-            )
-            self.item_drops.append(_ItemDrop(den.x, den.y, item))
-        got_unique = self._drop_unique(den.x, den.y, UNIQUE_DROP_CHANCE_DEN)
-        # Bonus XP
-        bonus = int(50 * max(1, math.hypot(den.x, den.y) / 1000))
-        self._gain_xp(bonus)
-        suffix = " A unique item dropped!" if got_unique else ""
-        self._show_notification(f"Den cleared! +{bonus} XP.{suffix}")
+    def open_forge(self, lm: Landmark) -> None:
+        self.forge = lm
+        self.forge_selected = 0
 
-    def _show_notification(self, text: str) -> None:
+    def notify(self, text: str) -> None:
         self.notification_text = text
         self.notification_timer = 3.0
 
@@ -1163,7 +1197,7 @@ class GameView(arcade.View):
         extras = [line.strip("[]") for line in cmp.gained + cmp.drawbacks_added]
         if extras:
             text += f"  ({'; '.join(extras)})"
-        self._show_notification(text)
+        self.notify(text)
 
     # ------------------------------------------------------------------
     # World events
@@ -1176,13 +1210,13 @@ class GameView(arcade.View):
             if self.blood_moon_remaining <= 0:
                 self.blood_moon_active = False
                 self.blood_moon_timer = BLOOD_MOON_INTERVAL
-                self._show_notification("Blood Moon fades...")
+                self.notify("Blood Moon fades...")
         else:
             self.blood_moon_timer -= dt
             if self.blood_moon_timer <= 0:
                 self.blood_moon_active = True
                 self.blood_moon_remaining = BLOOD_MOON_DURATION
-                self._show_notification("BLOOD MOON RISES! x2 XP, enemies faster!")
+                self.notify("BLOOD MOON RISES! x2 XP, enemies faster!")
 
     def _spawn_treasure_goblin(self) -> None:
         """Spawn a treasure goblin near the player."""
@@ -1195,7 +1229,7 @@ class GameView(arcade.View):
         goblin.lifetime = TREASURE_GOBLIN_LIFETIME
         self.treasure_goblin = goblin
         self.enemies.append(goblin)
-        self._show_notification("A Treasure Goblin appears! Kill it for loot!")
+        self.notify("A Treasure Goblin appears! Kill it for loot!")
 
     def _drop_treasure_goblin_loot(self, enemy: Enemy) -> None:
         """Drop a shower of items from a killed treasure goblin."""
@@ -1216,7 +1250,7 @@ class GameView(arcade.View):
             ox = enemy.x + math.cos(offset_angle) * random.uniform(15, 40)
             oy = enemy.y + math.sin(offset_angle) * random.uniform(15, 40)
             self.item_drops.append(_ItemDrop(ox, oy, item))
-        self._show_notification("Treasure Goblin slain! Loot everywhere!")
+        self.notify("Treasure Goblin slain! Loot everywhere!")
 
     def _spawn_portal(self) -> None:
         """Spawn a portal event near the player."""
@@ -1225,7 +1259,7 @@ class GameView(arcade.View):
         px = self.player.x + math.cos(angle) * dist
         py = self.player.y + math.sin(angle) * dist
         self.portal = _Portal(px, py)
-        self._show_notification("A mysterious Portal has opened!")
+        self.notify("A mysterious Portal has opened!")
 
     def _update_portal(self, dt: float) -> None:
         """Tick portal state."""
@@ -1260,7 +1294,7 @@ class GameView(arcade.View):
             enemy = Enemy(tid, ex, ey, diff)
             enemy.is_portal_spawn = True
             self.enemies.append(enemy)
-        self._show_notification("Portal Challenge! Defeat all enemies!")
+        self.notify("Portal Challenge! Defeat all enemies!")
 
     def _complete_portal(self) -> None:
         """Called when all portal wave enemies are defeated."""
@@ -1284,11 +1318,11 @@ class GameView(arcade.View):
                 enchantment=roll_enchantment(),
             )
             self.item_drops.append(_ItemDrop(portal.x, portal.y, item))
-        got_unique = self._drop_unique(portal.x, portal.y, UNIQUE_DROP_CHANCE_PORTAL)
+        got_unique = self.drop_unique(portal.x, portal.y, UNIQUE_DROP_CHANCE_PORTAL)
         bonus = int(80 * max(1, math.hypot(portal.x, portal.y) / 1000))
-        self._gain_xp(bonus)
+        self.gain_xp(bonus)
         suffix = " A unique item dropped!" if got_unique else ""
-        self._show_notification(f"Portal cleared! +{bonus} XP + rare loot!{suffix}")
+        self.notify(f"Portal cleared! +{bonus} XP + rare loot!{suffix}")
 
     # ------------------------------------------------------------------
     # Draw
@@ -1320,7 +1354,8 @@ class GameView(arcade.View):
             patch.draw()
 
         # Landmarks
-        self._draw_landmarks()
+        for lm in self.landmarks.in_rect(*self._landmark_view_rect()):
+            lm.draw()
 
         # Portal (world space)
         if self.portal is not None:
@@ -1413,6 +1448,9 @@ class GameView(arcade.View):
         if self.pending_swap is not None:
             self._draw_swap_prompt()
 
+        if self.forge is not None:
+            draw_forge(self.player, self.forge, self.forge_selected, self.clicks)
+
         if self.level_choices:
             draw_level_up(self.player, self.level_choices, self.level_selected,
                           self.pending_level_ups, self.clicks)
@@ -1474,75 +1512,10 @@ class GameView(arcade.View):
                            min(255, hdef.color[3] + 40))
             arcade.draw_circle_filled(hx, hy, HAZARD_RADIUS * 0.5, inner_color)
 
-    def _draw_landmarks(self) -> None:
-        """Draw landmarks visible in the viewport."""
-        cam = self.camera
-        if cam is None:
-            return
-        vl = cam.position.x - SCREEN_WIDTH / 2 - 60
-        vb = cam.position.y - SCREEN_HEIGHT / 2 - 60
-        vr = cam.position.x + SCREEN_WIDTH / 2 + 60
-        vt = cam.position.y + SCREEN_HEIGHT / 2 + 60
-
-        for lm in self.landmarks:
-            if lm.x < vl or lm.x > vr or lm.y < vb or lm.y > vt:
-                continue
-            defn = lm.defn
-            if lm.used:
-                # Greyed out
-                color = (80, 80, 80)
-                outline = (60, 60, 60)
-            else:
-                color = defn.color
-                outline = (
-                    min(255, color[0] + 40),
-                    min(255, color[1] + 40),
-                    min(255, color[2] + 40),
-                )
-
-            # Draw landmark structure
-            r = defn.radius
-            # Base platform
-            arcade.draw_circle_filled(lm.x, lm.y, r, (*color, 60))
-            arcade.draw_circle_outline(lm.x, lm.y, r, outline, 2)
-
-            # Icon based on type
-            if defn.landmark_type == "shrine":
-                # Cross shape
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 3, lm.x + 3, lm.y - 12, lm.y + 12, color)
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 10, lm.x + 10, lm.y - 3, lm.y + 3, color)
-            elif defn.landmark_type == "vault":
-                # Chest shape
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 12, lm.x + 12, lm.y - 8, lm.y + 8, color)
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 12, lm.x + 12, lm.y + 2, lm.y + 8,
-                    (min(255, color[0] + 20), min(255, color[1] + 20), min(255, color[2] + 20)))
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 3, lm.x + 3, lm.y - 2, lm.y + 4, outline)
-            elif defn.landmark_type == "den":
-                # Skull-like shape
-                arcade.draw_circle_filled(lm.x, lm.y + 4, 10, color)
-                arcade.draw_lrbt_rectangle_filled(
-                    lm.x - 6, lm.x + 6, lm.y - 10, lm.y - 2, color)
-                # Eyes
-                eye_color = (40, 40, 40) if not lm.used else (60, 60, 60)
-                arcade.draw_circle_filled(lm.x - 4, lm.y + 6, 3, eye_color)
-                arcade.draw_circle_filled(lm.x + 4, lm.y + 6, 3, eye_color)
-
-            # Label
-            if not lm.used:
-                draw_text(
-                    defn.name,
-                    lm.x,
-                    lm.y + r + 8,
-                    color,
-                    10,
-                    anchor_x="center",
-                    anchor_y="center",
-                )
+    def _landmark_view_rect(self) -> tuple:
+        """(left, bottom, right, top) of the view, padded so labels don't pop in."""
+        left, right, bottom, top = self._view_bounds()
+        return left - 80, bottom - 80, right + 80, top + 80
 
     def _draw_hud(self) -> None:
         """Heads-up display in screen space."""

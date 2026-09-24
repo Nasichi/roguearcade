@@ -1,8 +1,8 @@
-"""Biome system – ring-based biomes, landmarks, and environmental hazards.
+"""Biome system – ring-based biomes and environmental hazards.
 
 The world is divided into concentric rings around the origin.  Each ring is a
-different biome with its own visual style, enemy weighting, hazard type, and
-landmark pool.
+different biome with its own visual style, enemy weighting and hazard type.
+Landmarks live in ``landmarks.py``.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -218,92 +218,3 @@ def player_hazard(px: float, py: float) -> Optional[HazardDef]:
                     biome = biome_at(wx, wy)
                     return biome.hazard
     return None
-
-
-# ---------------------------------------------------------------------------
-# Landmarks
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class LandmarkDef:
-    """Definition for a type of landmark."""
-    name: str
-    color: Tuple[int, int, int]
-    radius: float  # interaction / draw radius
-    description: str
-    landmark_type: str  # "shrine", "vault", "den"
-
-
-LANDMARK_DEFS: Dict[str, LandmarkDef] = {
-    "shrine": LandmarkDef(
-        name="Ruined Shrine",
-        color=(60, 200, 200),
-        radius=40,
-        description="Restores health",
-        landmark_type="shrine",
-    ),
-    "vault": LandmarkDef(
-        name="Treasure Vault",
-        color=(220, 200, 60),
-        radius=40,
-        description="Contains treasure",
-        landmark_type="vault",
-    ),
-    "den": LandmarkDef(
-        name="Monster Den",
-        color=(200, 60, 60),
-        radius=40,
-        description="Defeat enemies for a reward",
-        landmark_type="den",
-    ),
-}
-
-# Landmarks are placed at fixed distance rings from origin
-LANDMARK_RING_START = 1500  # first ring distance
-LANDMARK_RING_SPACING = 1500  # distance between rings
-LANDMARK_COUNT_PER_RING = 3  # number of landmarks per ring
-LANDMARK_RING_COUNT = 5  # number of rings
-
-
-@dataclass
-class Landmark:
-    """A placed landmark in the world."""
-    x: float
-    y: float
-    landmark_id: str  # key into LANDMARK_DEFS
-    used: bool = False  # whether the player has already interacted
-
-    @property
-    def defn(self) -> LandmarkDef:
-        return LANDMARK_DEFS[self.landmark_id]
-
-
-def generate_landmarks(seed: int = 42) -> List[Landmark]:
-    """Generate all landmarks for the world. Deterministic given the seed."""
-    rng = random.Random(seed)
-    landmarks: List[Landmark] = []
-
-    landmark_types = list(LANDMARK_DEFS.keys())
-
-    for ring_idx in range(LANDMARK_RING_COUNT):
-        ring_dist = LANDMARK_RING_START + ring_idx * LANDMARK_RING_SPACING
-        # Distribute landmarks evenly around the ring with some jitter
-        base_angle = rng.uniform(0, 2 * math.pi)
-        for i in range(LANDMARK_COUNT_PER_RING):
-            angle = base_angle + (2 * math.pi / LANDMARK_COUNT_PER_RING) * i
-            angle += rng.uniform(-0.3, 0.3)  # jitter
-            dist = ring_dist + rng.uniform(-200, 200)
-
-            x = math.cos(angle) * dist
-            y = math.sin(angle) * dist
-
-            # Cycle through landmark types, with some randomness
-            lid = landmark_types[(ring_idx * LANDMARK_COUNT_PER_RING + i) % len(landmark_types)]
-            # Occasionally randomize
-            if rng.random() < 0.3:
-                lid = rng.choice(landmark_types)
-
-            landmarks.append(Landmark(x=x, y=y, landmark_id=lid))
-
-    return landmarks

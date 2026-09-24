@@ -247,9 +247,9 @@ CURSE_CHANCE = 0.10  # 10% of drops are cursed
 CURSE_STAT_MULTIPLIER = 1.5  # cursed items have 1.5x stats
 
 
-def roll_curse() -> Optional[CursePenaltyDef]:
-    """Roll for a curse.  Returns a CursePenaltyDef or None."""
-    if random.random() > CURSE_CHANCE:
+def roll_curse(chance: float = CURSE_CHANCE) -> Optional[CursePenaltyDef]:
+    """Roll for a curse with *chance*.  Returns a CursePenaltyDef or None."""
+    if random.random() >= chance:
         return None
     return random.choice(CURSE_PENALTIES)
 

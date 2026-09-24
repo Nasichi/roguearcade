@@ -368,7 +368,7 @@ class Enemy:
         self.alive = True
         self.ally: bool = False  # fights for the player (see make_ally)
         self.ally_lifetime: float = 0.0
-        self.is_den_spawn: bool = False  # set True for monster den wave enemies
+        self.is_wave_spawn: bool = False  # set True for landmark wave enemies (dens, cursed chests)
         self.lifetime: Optional[float] = None  # optional despawn timer
         self.is_portal_spawn: bool = False  # set True for portal wave enemies
 
