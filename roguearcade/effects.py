@@ -50,6 +50,7 @@ class HitEvent:
     enemy: "Enemy"
     damage: float
     enemies: List["Enemy"] = field(default_factory=list)
+    crit: bool = False  # set by a before_hit crit effect
 
 
 @dataclass

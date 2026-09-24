@@ -45,6 +45,7 @@ class AbilityDef:
     attachment: Optional[Callable[[Dict[str, Any]], Any]] = None
     max_level: int = 5
     weight: float = 1.0  # relative chance to be offered
+    sound: str = "cast"  # played on cast (see audio.py)
 
     def params_at(self, level: int) -> Dict[str, Any]:
         params = dict(self.params)
@@ -107,7 +108,7 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         "Dash", ACTIVE, (120, 220, 255),
         "Dash {distance:.0f} px toward the cursor, invulnerable while dashing.",
         {"distance": 220, "duration": 0.18, "trail": 0, "trail_dps_pct": 0.6},
-        effect="dash", per_level={"distance": 30},
+        effect="dash", per_level={"distance": 30}, sound="dash",
         milestones={3: {"trail": 1}}, milestone_text={3: "Leaves a burning trail."},
         cooldown=4.0, cooldown_per_level=-0.3,
     ),
@@ -116,7 +117,7 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         "Hurl {count:.0f} fireball(s) that explode for {damage_mult:.0%} sword damage "
         "(radius {radius:.0f}) and burn.",
         {"count": 1, "damage_mult": 1.5, "radius": 70, "burn_pct": 0.1, "speed": 520},
-        effect="fireball", per_level={"damage_mult": 0.3, "radius": 10},
+        effect="fireball", per_level={"damage_mult": 0.3, "radius": 10}, sound="fireball",
         milestones={3: {"count": 1}, 5: {"count": 1}},
         cooldown=3.0,
     ),
@@ -127,6 +128,7 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         {"radius": 130, "damage_mult": 1.2, "status": "stun", "status_duration": 0.8,
          "color": (210, 170, 100)},
         effect="nova", per_level={"damage_mult": 0.25, "radius": 15, "status_duration": 0.2},
+        sound="explosion",
         cooldown=7.0, cooldown_per_level=-0.5,
     ),
     "frost_nova": AbilityDef(
@@ -135,7 +137,7 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         "and deal {damage_mult:.0%} sword damage.",
         {"radius": 180, "damage_mult": 0.4, "status": "freeze", "status_duration": 1.5,
          "color": (150, 220, 255)},
-        effect="nova", per_level={"radius": 20, "status_duration": 0.3},
+        effect="nova", per_level={"radius": 20, "status_duration": 0.3}, sound="nova",
         cooldown=10.0, cooldown_per_level=-0.8,
     ),
     "chain_lightning": AbilityDef(
@@ -143,14 +145,14 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         "Strike the enemy nearest the cursor for {damage_mult:.0%} sword damage, "
         "jumping to {chains:.0f} more.",
         {"range": 450, "damage_mult": 1.0, "chains": 3, "radius": 220},
-        effect="chain_cast", per_level={"damage_mult": 0.2, "chains": 1},
+        effect="chain_cast", per_level={"damage_mult": 0.2, "chains": 1}, sound="lightning",
         cooldown=4.0,
     ),
     "bone_army": AbilityDef(
         "Bone Army", ACTIVE, (220, 220, 200),
         "Raise {count:.0f} skeletons that fight for you for {lifetime:.0f}s.",
         {"template": "skeleton", "count": 2, "lifetime": 8},
-        effect="summon_allies", per_level={"lifetime": 2},
+        effect="summon_allies", per_level={"lifetime": 2}, sound="summon",
         milestones={3: {"count": 1}, 5: {"count": 1}},
         cooldown=18.0, cooldown_per_level=-1.5, weight=0.8,
     ),
@@ -184,7 +186,7 @@ ABILITY_DEFS: Dict[str, AbilityDef] = {
         "Lightning strikes {count:.0f} enemy(s) within {range:.0f} for {damage_mult:.0%} "
         "sword damage, stunning briefly.",
         {"count": 1, "range": 400, "damage_mult": 1.8, "stun": 0.3},
-        effect="thunderstrike", per_level={"damage_mult": 0.3},
+        effect="thunderstrike", per_level={"damage_mult": 0.3}, sound="lightning",
         milestones={3: {"count": 1}, 5: {"count": 1}},
         cooldown=3.0, cooldown_per_level=-0.25,
     ),

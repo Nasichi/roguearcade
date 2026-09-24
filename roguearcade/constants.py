@@ -137,6 +137,9 @@ SLOT_COLORS = {
 
 # Sprite paths
 SPRITE_DIR = "assets/sprites"
+SOUND_DIR = "assets/sounds"
+SFX_VOLUME = 0.5  # master volume for sound effects (0-1)
+SOUND_MIN_INTERVAL = 0.04  # seconds before the same sound may play again
 
 # Hazard damage tick rate (seconds between damage ticks)
 HAZARD_DAMAGE_TICK = 0.5

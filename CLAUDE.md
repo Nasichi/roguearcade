@@ -24,6 +24,14 @@ Outputs PNG files to `assets/sprites/`. Each sprite is drawn in code by a `make_
 
 Characters, enemies and items are drawn on a `Canvas`: a grid of one-character palette keys filled with shapes (`rect`, `ellipse`, `poly`, `line`, `px`), stamped rows (`stamp`) or symmetric half rows (`sym`, which mirrors around the center). The key `_` erases. `Canvas.render(palette, flat=..., shadow=...)` colors the keys, shades each region with light from the top left, adds the dark outline and, for characters, a drop shadow. Keys listed in `flat` (eyes, gems, glows) skip shading. The two sword sprites are hand-authored with `_from_rows` and are left as they are.
 
+## Regenerating Sounds
+
+```bash
+conda run -n roguearcade python generate_sounds.py
+```
+
+Writes WAVs to `assets/sounds/`. Sounds are synthesized with the standard library only (`tone`, `noise`, `mix`, `seq`), since numpy isn't installed. Add a sound by adding a `save(...)` line to `make_sounds()`.
+
 ## Architecture
 
 Roguearcade is a top-down roguelike action game built with the Python `arcade` library. The world is infinite (clamped to ±8000), centered on the origin, with difficulty scaling by distance.
@@ -42,6 +50,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 - **`inventory_ui.py`** — Pure drawing for the TAB inventory (slot list / item details / character sheet), the item swap prompt, and the upgrade arrows above items on the ground. Input for these stays in `GameView`.
 - **`comparison.py`** — `compare_item()` / `best_comparison()`: what equipping an item would do to the player's derived stats (`Player.stat_snapshot()`), including set tiers and curses, plus benefits and drawbacks gained or lost and an upgrade/downgrade/mixed verdict. The swap prompt, pickup notification, inventory upgrade preview and ground arrows all use it.
 - **`buttons.py`** — Immediate-mode clickable UI. While drawing, UI code calls `draw_button` / `draw_hover_frame`, which register a screen rect and an action tuple on a `ClickMap`. `GameView._on_click()` maps actions to the same methods the keyboard shortcuts call. Every clickable thing in the game goes through this, so new buttons must too. Overlays call `clicks.add_modal()` first so clicks don't fall through to the HUD, and clicks on a button never swing the sword.
+- **`audio.py`** — `play(name, volume)` plays `assets/sounds/<name>.wav`, rate-limited per sound (`SOUND_MIN_INTERVAL`) and scaled by `SFX_VOLUME`. It does nothing if a file or the audio device is missing. Registries name their sounds (e.g. `AbilityDef.sound`). Test scripts set `audio.ENABLED = False`.
 - **`sprites.py`** — Shared cached sprite loader (`get_sprite`, `item_sprite`) for UI and drops.
 - **`ui_text.py`** — `draw_text`, a cached drop-in for `arcade.draw_text` (which lays text out again on every call and was the biggest per-frame cost). Use it for all UI text.
 - **`player.py`** — Player entity: position, stats (derived from equipment), movement, attack initiation, damage, drawing with equipment overlay.

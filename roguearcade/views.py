@@ -59,6 +59,7 @@ from roguearcade.inventory_ui import (
     slot_label,
 )
 from roguearcade.sprites import get_sprite, item_sprite
+from roguearcade import audio
 from roguearcade.ui_text import draw_text
 from roguearcade.abilities import ABILITY_DEFS
 from roguearcade.ability_ui import bar_width, draw_ability_bar
@@ -483,6 +484,7 @@ class GameView(arcade.View):
     def _on_click(self, action: tuple) -> None:
         """Run the action of a clicked button (see buttons.ClickMap)."""
         kind, *args = action
+        audio.play("ui_click", 0.5)
         if kind == "toggle_inventory":
             self._toggle_inventory()
         elif kind == "use_hotbar":
@@ -555,6 +557,7 @@ class GameView(arcade.View):
         drop = self.pending_swap
         if choice == "equip":
             self.equipment.equip(drop.item, self.swap_slot)
+            audio.play("equip")
             drop.picked_up = True
             self.pending_swap = None
         elif choice == "leave":
@@ -587,6 +590,8 @@ class GameView(arcade.View):
     def _open_level_up(self) -> None:
         self.level_choices = roll_level_choices(self.player)
         self.level_selected = 0
+        if self.level_choices:
+            audio.play("level_up")
         if not self.level_choices:
             self.pending_level_ups = 0  # every perk and ability is maxed
 
@@ -639,6 +644,7 @@ class GameView(arcade.View):
         """Turn a ground item into XP."""
         xp = self._salvage_value(drop.item)
         self._gain_xp(xp)
+        audio.play("pickup")
         drop.picked_up = True
         verb = "Auto-salvaged" if auto else "Salvaged"
         self._show_notification(f"{verb} {drop.item.display_name}: +{xp} XP")
@@ -787,6 +793,7 @@ class GameView(arcade.View):
             is_goblin = enemy.template_id == "treasure_goblin"
             if enemy.killed:
                 self.player.on_kill(enemy, self.enemies)
+                audio.play("kill", 0.6)
                 for item in self.equipment.register_kill():
                     self._show_notification(
                         f"The curse on {item.name} lifted! It is now {item.display_name}"
@@ -830,6 +837,7 @@ class GameView(arcade.View):
             cdrop.lifetime -= dt
             if math.hypot(cdrop.x - self.player.x, cdrop.y - self.player.y) < reach:
                 if self.player.add_consumable(cdrop.consumable_id):
+                    audio.play("pickup")
                     cdrop.lifetime = 0
         self.consumable_drops = [c for c in self.consumable_drops if c.lifetime > 0]
 
@@ -845,6 +853,7 @@ class GameView(arcade.View):
                     cmp = compare_item(self.player, drop.item, free_slot)
                     self.equipment.equip(drop.item, free_slot)
                     drop.picked_up = True
+                    audio.play("equip")
                     self._show_item_equipped_notification(drop.item, cmp)
                 elif self._should_auto_salvage(drop.item):
                     self._salvage(drop, auto=True)
@@ -885,6 +894,8 @@ class GameView(arcade.View):
                         enemy.take_damage(obj.damage)
                         if obj.status is not None:
                             enemy.apply_status(*obj.status)
+            if obj.radius >= 90 and obj.damage > 0:
+                audio.play("explosion", 0.8)
             self.fx.append(obj)
         elif isinstance(obj, GroundPatch):
             self.ground_patches.append(obj)
@@ -921,8 +932,10 @@ class GameView(arcade.View):
             if enemy.blocks_attack_from(self.player.x, self.player.y):
                 enemy.block_flash = 0.15
                 continue
-            damage = self.player.modify_hit_damage(enemy, attack.damage, self.enemies)
+            hit = self.player.modify_hit_damage(enemy, attack.damage, self.enemies)
+            damage = hit.damage
             enemy.take_damage(damage)
+            audio.play("crit" if hit.crit else "hit", 0.7)
             self.player.on_hit(enemy, damage, self.enemies)
             if enemy.reflect_pct > 0:
                 # Reflected damage must not hand out invincibility frames

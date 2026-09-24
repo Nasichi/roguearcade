@@ -36,6 +36,7 @@ from roguearcade.perks import PERK_DEFS, xp_to_next_level
 from roguearcade.items import Equipment, Item, SwordUpgrades
 from roguearcade.combat import SwordAttack
 from roguearcade.sprites import equip_sprite, get_sprite
+from roguearcade import audio
 from roguearcade.abilities import ABILITY_DEFS, ACTIVE, OwnedAbility
 from roguearcade.effects import (
     CastEvent,
@@ -197,6 +198,7 @@ class Player:
         trigger(owned.defn.effects_at(owned.level), "on_cast", event)
         if event.cancelled:
             return False
+        audio.play(owned.defn.sound)
         cooldown_mult = stat_mult(self.active_effects(), "cooldown")
         owned.cooldown = owned.defn.cooldown_at(owned.level) * cooldown_mult
         owned.cooldown_total = owned.cooldown
@@ -287,6 +289,7 @@ class Player:
             return
 
         angle = math.atan2(target_y - self.y, target_x - self.x)
+        audio.play("swing", 0.5)
         self.attack = SwordAttack(
             cx=self.x,
             cy=self.y,
@@ -312,6 +315,7 @@ class Player:
         if reduced <= 0:
             return 0  # fully negated (e.g. invulnerability buff)
         self.health -= reduced
+        audio.play("player_hurt")
         if grant_invincibility:
             self.invincible_timer = self.invincible_duration
         trigger(self.active_effects(), "on_damaged", DamagedEvent(self, attacker, reduced))
@@ -322,11 +326,14 @@ class Player:
 
     def modify_hit_damage(
         self, enemy: "Enemy", damage: float, enemies: List["Enemy"]
-    ) -> float:
-        """Let before_hit effects (e.g. Executioner) adjust a sword hit's damage."""
+    ) -> HitEvent:
+        """Let before_hit effects (Executioner, crits) adjust a sword hit.
+
+        Returns the event: its ``damage`` is final, ``crit`` tells if it crit.
+        """
         event = HitEvent(self, enemy, damage, enemies)
         trigger(self.active_effects(), "before_hit", event)
-        return event.damage
+        return event
 
     def on_hit(self, enemy: "Enemy", damage: float, enemies: List["Enemy"]) -> None:
         """Notify effects that the sword hit *enemy* for *damage*."""
