@@ -25,6 +25,7 @@ from roguearcade.comparison import (
 )
 from roguearcade.constants import (
     ABILITY_KEY_LABELS,
+    BULK_UPGRADE_LEVELS,
     EQUIPMENT_SLOTS,
     PLAYER_MAX_SPEED,
     SCREEN_HEIGHT,
@@ -151,7 +152,8 @@ def draw_inventory(player: "Player", selected: int, clicks: ClickMap) -> None:
     _draw_details(player, slot, 670, 1190, bottom, top, clicks)
     _draw_character(player, 1220, W - 70, bottom, top)
 
-    _text("Click an item to upgrade it  ·  [W/S] + [ENTER] also work",
+    _text("Click an item to upgrade it  ·  [W/S] + [ENTER] also work  ·  "
+          f"[SHIFT+ENTER] upgrades {BULK_UPGRADE_LEVELS} levels",
           70, 68, TEXT_DIM, 13)
     draw_button(clicks, W - 230, W - 70, 54, 94, "Close  [TAB]", ("inv_close",))
 
@@ -267,16 +269,23 @@ def _draw_details(player: "Player", slot: str, left: float, right: float,
     # Upgrade box
     cost = item.upgrade_cost()
     affordable = player.xp >= cost
-    box_top = bottom + 110
+    box_top = bottom + 124
     _panel(left + 12, right - 12, bottom + 12, box_top, (20, 20, 32, 240))
     _text(f"Upgrade to Level {item.level + 1}", x, box_top - 28, TEXT, 15, bold=True)
     _text(f"{cost} XP", right - 30, box_top - 28, GOOD if affordable else BAD, 15,
           anchor_x="right")
     gains = compare_item(player, next_level, slot)
     _wrapped(f"Gives {gains.summary()}", x, box_top - 42, width, TEXT_DIM, 12)
-    draw_button(clicks, x, x + 260, bottom + 20, bottom + 54,
+    half = (width - 16) / 2
+    draw_button(clicks, x, x + half, bottom + 20, bottom + 54,
                 "Upgrade  [ENTER]" if affordable else "Not enough XP",
                 ("inv_upgrade", slot), enabled=affordable, accent=GOOD)
+    # Bulk upgrade: BULK_UPGRADE_LEVELS levels at once, only if all are affordable
+    bulk_cost = item.upgrade_cost(BULK_UPGRADE_LEVELS)
+    draw_button(clicks, x + half + 16, x + width, bottom + 20, bottom + 54,
+                f"+{BULK_UPGRADE_LEVELS} levels: {bulk_cost} XP",
+                ("inv_upgrade", slot, BULK_UPGRADE_LEVELS),
+                enabled=player.xp >= bulk_cost, accent=GOOD)
 
 
 def _draw_sword_details(player: "Player", x: float, width: float,

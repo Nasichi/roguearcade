@@ -20,6 +20,7 @@ from roguearcade.biomes import (
 )
 from roguearcade.constants import (
     AUTO_SALVAGE_DOWNGRADES,
+    BULK_UPGRADE_LEVELS,
     BLOOD_MOON_DURATION,
     BLOOD_MOON_INTERVAL,
     BLOOD_MOON_SPEED_BOOST,
@@ -31,9 +32,6 @@ from roguearcade.constants import (
     HAZARD_DAMAGE_TICK,
     ITEM_DROP_CHANCE,
     MAX_ENEMIES,
-    MERCHANT_DURATION,
-    MERCHANT_ITEM_COUNT,
-    MERCHANT_SPAWN_CHANCE,
     PORTAL_RADIUS,
     PORTAL_SPAWN_CHANCE,
     PORTAL_WAVE_SIZE,
@@ -76,12 +74,10 @@ from roguearcade.enemies import (
 )
 from roguearcade.items import (
     ENEMY_DROP_TABLE,
-    ENCHANTMENT_DEFS,
     Equipment,
     ITEM_SETS,
     Item,
     RARITY_DEFS,
-    RARITY_ORDER,
     SWORD_SKILL_DEFS,
     SWORD_STAT_DEFS,
     SwordUpgrades,
@@ -326,12 +322,6 @@ class GameView(arcade.View):
         # Treasure goblin (spawned via chance in spawn cycle)
         self.treasure_goblin: Optional[Enemy] = None
 
-        # Merchant NPC
-        self.merchant: Optional[_Merchant] = None
-        self.merchant_cooldown: float = 60.0  # wait a bit before first merchant
-        self.merchant_open: bool = False  # merchant purchase UI open
-        self.merchant_selected: int = 0
-
         # Portal event
         self.portal: Optional[_Portal] = None
         self.portal_cooldown: float = 120.0  # wait before first portal
@@ -357,17 +347,12 @@ class GameView(arcade.View):
             self._handle_swap_input(key)
             return
 
-        # Merchant UI
-        if self.merchant_open:
-            self._handle_merchant_input(key)
-            return
-
         if key == keys.TAB:
             self._toggle_inventory()
             return
 
         if self.upgrade_open:
-            self._handle_upgrade_input(key)
+            self._handle_upgrade_input(key, modifiers)
             return
 
         if key in _HOTBAR_KEYS:
@@ -415,7 +400,7 @@ class GameView(arcade.View):
                 else:
                     self.upgrade_open = False
                 return
-        if self.upgrade_open or self.pending_swap is not None or self.merchant_open:
+        if self.upgrade_open or self.pending_swap is not None:
             return
         if button == arcade.MOUSE_BUTTON_LEFT:
             self.mouse_held = True
@@ -446,9 +431,11 @@ class GameView(arcade.View):
         entries += [("skill", sid) for sid in SWORD_SKILL_DEFS]
         return entries
 
-    def _handle_upgrade_input(self, key: int) -> None:
+    def _handle_upgrade_input(self, key: int, modifiers: int = 0) -> None:
+        # ENTER buys one level, SHIFT+ENTER buys BULK_UPGRADE_LEVELS
+        levels = BULK_UPGRADE_LEVELS if modifiers & keys.MOD_SHIFT else 1
         if self.sword_submenu_open:
-            self._handle_sword_submenu_input(key)
+            self._handle_sword_submenu_input(key, levels)
             return
 
         # Inventory: one row per equipment slot (sword row opens the sword menu)
@@ -462,9 +449,9 @@ class GameView(arcade.View):
             if slot == SLOT_SWORD:
                 self._open_sword_menu()
             else:
-                self._upgrade_item(slot)
+                self._upgrade_item(slot, levels)
 
-    def _handle_sword_submenu_input(self, key: int) -> None:
+    def _handle_sword_submenu_input(self, key: int, levels: int = 1) -> None:
         entries = self._sword_submenu_entries()
         if not entries:
             return
@@ -480,7 +467,7 @@ class GameView(arcade.View):
         elif key in (keys.ESCAPE, keys.BACKSPACE):
             self.sword_submenu_open = False
         elif key in (keys.RETURN, keys.SPACE):
-            self._buy_sword_entry(self.sword_submenu_selected)
+            self._buy_sword_entry(self.sword_submenu_selected, levels)
 
     def _handle_swap_input(self, key: int) -> None:
         """Handle input for the item swap prompt."""
@@ -524,12 +511,6 @@ class GameView(arcade.View):
             self._swap_choice(*args)
         elif kind == "level_choice" and self.level_choices:
             self._pick_level_choice(*args)
-        elif kind == "merchant_select":
-            self.merchant_selected = args[0]
-        elif kind == "merchant_buy":
-            self._merchant_buy(*args)
-        elif kind == "merchant_close":
-            self.merchant_open = False
 
     def _toggle_inventory(self) -> None:
         self.upgrade_open = not self.upgrade_open
@@ -539,27 +520,28 @@ class GameView(arcade.View):
         self.sword_submenu_open = True
         self.sword_submenu_selected = 0
 
-    def _upgrade_item(self, slot: str) -> None:
+    def _upgrade_item(self, slot: str, levels: int = 1) -> None:
+        """Buy *levels* item levels at once, if the XP covers all of them."""
         item = self.equipment.get(slot)
         if item is None:
             return
-        cost = item.upgrade_cost()
+        cost = item.upgrade_cost(levels)
         if self.player.xp >= cost:
             self.player.xp -= cost
-            item.level_up()
+            item.level_up(levels)
 
-    def _buy_sword_entry(self, index: int) -> None:
-        """Upgrade a sword stat or buy a skill (entry of the sword menu)."""
+    def _buy_sword_entry(self, index: int, levels: int = 1) -> None:
+        """Upgrade a sword stat by *levels* levels, or buy a skill (entry of the sword menu)."""
         entries = self._sword_submenu_entries()
         if not 0 <= index < len(entries):
             return
         kind, entry_id = entries[index]
         su = self.sword_upgrades
         if kind == "stat":
-            cost = su.stat_upgrade_cost(entry_id)
+            cost = su.stat_upgrade_cost(entry_id, levels)
             if self.player.xp >= cost:
                 self.player.xp -= cost
-                su.upgrade_stat(entry_id)
+                su.upgrade_stat(entry_id, levels)
                 save_sword(su)
         elif kind == "skill" and not su.has_skill(entry_id):
             cost = SWORD_SKILL_DEFS[entry_id].cost
@@ -678,9 +660,8 @@ class GameView(arcade.View):
     # ------------------------------------------------------------------
 
     def on_update(self, delta_time: float) -> None:
-        if (self.upgrade_open or self.pending_swap is not None or self.merchant_open
-                or self.level_choices):
-            return  # pause while upgrading, swap prompt, merchant, or perk choice
+        if self.upgrade_open or self.pending_swap is not None or self.level_choices:
+            return  # pause while upgrading, swap prompt, or level-up choice
 
         dt = delta_time
 
@@ -725,7 +706,6 @@ class GameView(arcade.View):
 
         # --- World events ---
         self._update_blood_moon(dt)
-        self._update_merchant(dt)
         self._update_portal(dt)
 
         # Spawn / despawn enemies (biome-aware)
@@ -742,10 +722,6 @@ class GameView(arcade.View):
             if (self.treasure_goblin is None
                     and random.random() < TREASURE_GOBLIN_SPAWN_CHANCE):
                 self._spawn_treasure_goblin()
-            # Chance to spawn merchant
-            if (self.merchant is None and self.merchant_cooldown <= 0
-                    and random.random() < MERCHANT_SPAWN_CHANCE):
-                self._spawn_merchant()
             # Chance to spawn portal
             if (self.portal is None and self.portal_cooldown <= 0
                     and self.active_den is None
@@ -879,17 +855,8 @@ class GameView(arcade.View):
                     break
         self.item_drops = [d for d in self.item_drops if not d.picked_up]
 
-        # Check merchant interaction
-        if self.merchant is not None and not self.merchant_open:
-            m = self.merchant
-            dist = math.hypot(m.x - self.player.x, m.y - self.player.y)
-            if dist < 50:
-                self.merchant_open = True
-                self.merchant_selected = 0
-
-        # Offer a perk once no other overlay is open
-        if (self.pending_level_ups > 0 and self.pending_swap is None
-                and not self.merchant_open):
+        # Offer level-up cards once no other overlay is open
+        if self.pending_level_ups > 0 and self.pending_swap is None:
             self._open_level_up()
 
         # Check death
@@ -1244,88 +1211,6 @@ class GameView(arcade.View):
             self.item_drops.append(_ItemDrop(ox, oy, item))
         self._show_notification("Treasure Goblin slain! Loot everywhere!")
 
-    def _spawn_merchant(self) -> None:
-        """Spawn a merchant NPC near the player."""
-        angle = random.uniform(0, 2 * math.pi)
-        dist = random.uniform(200, 400)
-        mx = self.player.x + math.cos(angle) * dist
-        my = self.player.y + math.sin(angle) * dist
-        diff = difficulty_at(mx, my)
-        items = []
-        candidates = droppable_template_ids()
-        for _ in range(MERCHANT_ITEM_COUNT):
-            tid = random.choice(candidates)
-            item = Item(
-                template_id=tid,
-                level=max(1, int(diff)),
-                rarity=roll_rarity(diff + 1),
-                enchantment=roll_enchantment(),
-            )
-            # Price based on rarity
-            rarity_idx = RARITY_ORDER.index(item.rarity) if item.rarity in RARITY_ORDER else 0
-            price = int((30 + rarity_idx * 25) * max(1, diff))
-            items.append((item, price))
-        self.merchant = _Merchant(mx, my, items)
-        self._show_notification("A Merchant has appeared nearby!")
-
-    def _update_merchant(self, dt: float) -> None:
-        """Tick merchant lifetime."""
-        self.merchant_cooldown -= dt
-        if self.merchant is None:
-            return
-        self.merchant.timer -= dt
-        if self.merchant.timer <= 0:
-            self.merchant = None
-            self.merchant_open = False
-            self.merchant_cooldown = 60.0
-            self._show_notification("The Merchant has departed.")
-        elif self.merchant_open:
-            # Close merchant if player walks away
-            dist = math.hypot(
-                self.merchant.x - self.player.x,
-                self.merchant.y - self.player.y,
-            )
-            if dist > 80:
-                self.merchant_open = False
-
-    def _handle_merchant_input(self, key: int) -> None:
-        """Handle input while merchant purchase UI is open."""
-        if self.merchant is None:
-            self.merchant_open = False
-            return
-        items = self.merchant.items
-        if not items:
-            self.merchant_open = False
-            return
-
-        if key in (keys.UP, keys.W):
-            self.merchant_selected = (self.merchant_selected - 1) % len(items)
-        elif key in (keys.DOWN, keys.S):
-            self.merchant_selected = (self.merchant_selected + 1) % len(items)
-        elif key in (keys.RETURN, keys.SPACE):
-            self._merchant_buy(self.merchant_selected)
-        elif key in (keys.ESCAPE, keys.N):
-            self.merchant_open = False
-
-    def _merchant_buy(self, index: int) -> None:
-        """Buy merchant item *index*; it drops at the merchant's feet."""
-        if self.merchant is None:
-            return
-        items = self.merchant.items
-        if not 0 <= index < len(items):
-            return
-        item, price = items[index]
-        if self.player.xp < price:
-            return
-        self.player.xp -= price
-        self.item_drops.append(_ItemDrop(self.merchant.x, self.merchant.y, item))
-        items.pop(index)
-        self.merchant_selected = min(index, max(0, len(items) - 1))
-        if not items:
-            self.merchant_open = False
-            self.merchant = None
-            self.merchant_cooldown = 60.0
-
     def _spawn_portal(self) -> None:
         """Spawn a portal event near the player."""
         angle = random.uniform(0, 2 * math.pi)
@@ -1430,10 +1315,6 @@ class GameView(arcade.View):
         # Landmarks
         self._draw_landmarks()
 
-        # Merchant NPC (world space)
-        if self.merchant is not None:
-            self.merchant.draw()
-
         # Portal (world space)
         if self.portal is not None:
             self.portal.draw()
@@ -1528,9 +1409,6 @@ class GameView(arcade.View):
         if self.level_choices:
             draw_level_up(self.player, self.level_choices, self.level_selected,
                           self.pending_level_ups, self.clicks)
-
-        if self.merchant_open:
-            self._draw_merchant_ui()
 
     def _draw_ground(self) -> None:
         """Draw grid with biome-colored tint."""
@@ -1892,7 +1770,7 @@ class GameView(arcade.View):
             selected = i == self.sword_submenu_selected
             color = arcade.color.YELLOW if selected else arcade.color.WHITE
             # Clicking the row buys it, same as its button
-            draw_hover_frame(self.clicks, 180, btn_left - 20, y - 26, y + 26,
+            draw_hover_frame(self.clicks, 180, btn_left - 160, y - 26, y + 26,
                              ("sword_buy", i))
 
             if kind == "stat":
@@ -1904,10 +1782,15 @@ class GameView(arcade.View):
                     f"Current: {su.stat_value(entry_id):.0f}  (+{defn.growth:.0f}/lv)",
                     200, y - 20, (160, 160, 160), 13,
                 )
-                affordable = self.player.xp >= cost
-                draw_button(self.clicks, btn_left, btn_right, y - 18, y + 18,
-                            f"Upgrade: {cost} XP", ("sword_buy", i), enabled=affordable,
-                            accent=(80, 220, 80))
+                bulk_cost = su.stat_upgrade_cost(entry_id, BULK_UPGRADE_LEVELS)
+                mid = (btn_left + btn_right) / 2
+                draw_button(self.clicks, btn_left - 140, mid - 75, y - 18, y + 18,
+                            f"+1: {cost} XP", ("sword_buy", i),
+                            enabled=self.player.xp >= cost, accent=(80, 220, 80))
+                draw_button(self.clicks, mid - 65, btn_right, y - 18, y + 18,
+                            f"+{BULK_UPGRADE_LEVELS}: {bulk_cost} XP",
+                            ("sword_buy", i, BULK_UPGRADE_LEVELS),
+                            enabled=self.player.xp >= bulk_cost, accent=(80, 220, 80))
             elif kind == "skill":
                 skill_def = SWORD_SKILL_DEFS[entry_id]
                 owned = su.has_skill(entry_id)
@@ -1928,79 +1811,6 @@ class GameView(arcade.View):
         cmp = compare_item(self.player, drop.item, self.swap_slot)
         can_switch = len(self.equipment.slots_for(drop.item)) > 1
         draw_swap_prompt(cmp, can_switch, self._salvage_value(drop.item), self.clicks)
-
-    def _draw_merchant_ui(self) -> None:
-        """Draw the merchant purchase overlay."""
-        if self.merchant is None:
-            return
-
-        # Overlay
-        arcade.draw_lrbt_rectangle_filled(
-            150,
-            SCREEN_WIDTH - 150,
-            SCREEN_HEIGHT / 2 - 160,
-            SCREEN_HEIGHT / 2 + 140,
-            (20, 30, 20, 230),
-        )
-        self.clicks.add_modal()
-
-        cx = SCREEN_WIDTH / 2
-        cy = SCREEN_HEIGHT / 2
-
-        draw_text(
-            "MERCHANT",
-            cx,
-            cy + 110,
-            (80, 220, 80),
-            28,
-            anchor_x="center",
-        )
-        draw_text(
-            f"Your XP: {self.player.xp}    Time: {int(self.merchant.timer)}s",
-            cx,
-            cy + 80,
-            arcade.color.WHITE,
-            14,
-            anchor_x="center",
-        )
-
-        items = self.merchant.items
-        for i, (item, price) in enumerate(items):
-            y = cy + 30 - i * 60
-            selected = i == self.merchant_selected
-            color = arcade.color.YELLOW if selected else item.rarity_color
-            can_afford = self.player.xp >= price
-
-            # Item name
-            name_label = f"{item.display_name} [{item.rarity_label}]"
-            draw_text(name_label, 200, y, color, 18)
-
-            # Stats
-            stat_parts = []
-            for stat_name in item.template.base_stats:
-                val = item.stat(stat_name)
-                stat_parts.append(f"+{val:.0f} {stat_name}")
-            extras = []
-            if item.enchantment:
-                edef = ENCHANTMENT_DEFS[item.enchantment]
-                extras.append(f"[{edef.name}]")
-            if item.cursed:
-                extras.append("[Cursed]")
-            info = "  ".join(stat_parts)
-            if extras:
-                info += "  " + " ".join(extras)
-            draw_text(info, 200, y - 20, (160, 160, 160), 12)
-
-            # Row select + buy button
-            draw_hover_frame(self.clicks, 180, SCREEN_WIDTH - 450, y - 28, y + 26,
-                             ("merchant_select", i))
-            label = f"Buy: {price} XP" if can_afford else f"{price} XP (too few)"
-            draw_button(self.clicks, SCREEN_WIDTH - 420, SCREEN_WIDTH - 180, y - 16, y + 20,
-                        label + ("  [ENTER]" if selected and can_afford else ""),
-                        ("merchant_buy", i), enabled=can_afford, accent=(80, 220, 80))
-
-        draw_button(self.clicks, cx - 110, cx + 110, cy - 150, cy - 112,
-                    "Close  [ESC]", ("merchant_close",))
 
 
 # ======================================================================
@@ -2070,57 +1880,6 @@ class _ConsumableDrop:
             )
         else:
             arcade.draw_circle_filled(self.x, self.y, 10, color)
-
-
-# ======================================================================
-# Helper: Merchant NPC
-# ======================================================================
-
-
-class _Merchant:
-    """A temporary merchant NPC in the world."""
-
-    def __init__(
-        self, x: float, y: float, items: List[tuple]
-    ) -> None:
-        self.x = x
-        self.y = y
-        self.items = items  # list of (Item, price_xp)
-        self.timer = MERCHANT_DURATION
-
-    def draw(self) -> None:
-        # Merchant body (green circle with hat)
-        arcade.draw_circle_filled(self.x, self.y, 36, (60, 140, 60))
-        arcade.draw_circle_outline(self.x, self.y, 36, (80, 220, 80), 3)
-        # Hat (triangle)
-        arcade.draw_triangle_filled(
-            self.x - 24, self.y + 28,
-            self.x + 24, self.y + 28,
-            self.x, self.y + 60,
-            (80, 160, 80),
-        )
-        # Eyes
-        arcade.draw_circle_filled(self.x - 10, self.y + 6, 4, (255, 255, 255))
-        arcade.draw_circle_filled(self.x + 10, self.y + 6, 4, (255, 255, 255))
-        # Label
-        draw_text(
-            "Merchant",
-            self.x,
-            self.y + 68,
-            (80, 220, 80),
-            14,
-            anchor_x="center",
-            anchor_y="center",
-        )
-        # Timer bar
-        ratio = max(0, self.timer / MERCHANT_DURATION)
-        bar_w = 60
-        bx = self.x - bar_w / 2
-        by = self.y - 48
-        arcade.draw_lrbt_rectangle_filled(bx, bx + bar_w, by, by + 3, (60, 60, 60))
-        arcade.draw_lrbt_rectangle_filled(
-            bx, bx + bar_w * ratio, by, by + 3, (80, 220, 80)
-        )
 
 
 # ======================================================================

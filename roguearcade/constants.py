@@ -54,6 +54,7 @@ UNIQUE_DROP_CHANCE_PORTAL = 0.5  # extra unique drop when a portal is cleared
 # Item rarity rolls (see RARITY_DEFS in items.py)
 RARITY_UNLOCK_WIDTH = 0.45  # how sharply a tier unlocks around its appears_at difficulty
 RARITY_FADE = 0.12  # per-difficulty weight loss of uncommon items (common: double)
+BULK_UPGRADE_LEVELS = 10  # levels bought by the bulk upgrade buttons (items, sword stats)
 SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + distance)
 # Salvage picked-up items that are strictly worse than what fills every slot they fit
 # (never ones rarer than an item they could replace)
@@ -152,10 +153,6 @@ BLOOD_MOON_SPEED_BOOST = 1.4  # enemies 40% faster during blood moon
 TREASURE_GOBLIN_SPAWN_CHANCE = 0.003  # per spawn cycle
 TREASURE_GOBLIN_LIFETIME = 15.0  # despawns after 15 seconds
 TREASURE_GOBLIN_DROP_COUNT = 5  # number of items dropped on kill
-
-MERCHANT_SPAWN_CHANCE = 0.002  # per spawn cycle
-MERCHANT_DURATION = 30.0  # disappears after 30 seconds
-MERCHANT_ITEM_COUNT = 3  # number of items offered
 
 PORTAL_SPAWN_CHANCE = 0.001  # per spawn cycle
 PORTAL_WAVE_SIZE = 12  # number of enemies in portal challenge

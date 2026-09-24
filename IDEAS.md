@@ -43,7 +43,6 @@
 
 - **Blood moon**: Periodic event (every 5 minutes) where enemy spawn rate doubles and all enemies gain a speed boost for 30 seconds. Bonus XP during the event.
 - **Treasure goblin**: Rare fast-moving enemy that drops a shower of items if killed before it escapes.
-- **Merchant NPC**: Randomly spawns and offers 3 items for purchase with XP. Disappears after 30 seconds.
 - **Portal event**: A rift opens leading to a small challenge arena; survive the waves for a guaranteed rare drop.
 
 ## Visual Polish

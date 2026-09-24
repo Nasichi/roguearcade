@@ -659,13 +659,14 @@ class Item:
             value *= CURSE_STAT_MULTIPLIER
         return value
 
-    def upgrade_cost(self) -> int:
-        """XP cost to level up this item."""
+    def upgrade_cost(self, levels: int = 1) -> int:
+        """XP cost to raise this item by *levels* levels."""
         t = self.template
-        return int(t.upgrade_base_cost * (self.level**t.upgrade_cost_exponent))
+        return sum(int(t.upgrade_base_cost * (lv ** t.upgrade_cost_exponent))
+                   for lv in range(self.level, self.level + levels))
 
-    def level_up(self) -> None:
-        self.level += 1
+    def level_up(self, levels: int = 1) -> None:
+        self.level += levels
 
     def cleanse(self) -> None:
         """Remove curse from this item (keeps boosted stats removed)."""
@@ -869,13 +870,15 @@ class SwordUpgrades:
         level = self.stat_levels.get(name, 1)
         return defn.base_value + defn.growth * (level - 1)
 
-    def stat_upgrade_cost(self, name: str) -> int:
+    def stat_upgrade_cost(self, name: str, levels: int = 1) -> int:
+        """XP cost to raise sword stat *name* by *levels* levels."""
         defn = SWORD_STAT_DEFS[name]
         level = self.stat_levels.get(name, 1)
-        return int(defn.base_cost * (level ** defn.cost_exponent))
+        return sum(int(defn.base_cost * (lv ** defn.cost_exponent))
+                   for lv in range(level, level + levels))
 
-    def upgrade_stat(self, name: str) -> None:
-        self.stat_levels[name] = self.stat_levels.get(name, 1) + 1
+    def upgrade_stat(self, name: str, levels: int = 1) -> None:
+        self.stat_levels[name] = self.stat_levels.get(name, 1) + levels
 
     def has_skill(self, skill_id: str) -> bool:
         return skill_id in self.purchased_skills
