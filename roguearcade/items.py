@@ -33,6 +33,8 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from roguearcade.constants import (
     EQUIPMENT_SLOTS,
+    RARITY_FADE,
+    RARITY_UNLOCK_WIDTH,
     SLOT_ARMOR,
     SLOT_BELT,
     SLOT_CLOAK,
@@ -61,31 +63,45 @@ from roguearcade.effects import Effect
 class RarityDef:
     """Definition for an item rarity tier."""
     name: str
-    stat_multiplier: float
+    stat_multiplier: float  # multiplies the item's level 1 stats
+    growth_multiplier: float  # multiplies the stats gained per item level
     color: Tuple[int, int, int]
-    base_weight: float  # base probability weight
+    base_weight: float  # drop weight once the tier is fully unlocked
+    # Difficulty (distance / 1000) where the tier reaches half its weight;
+    # None = always available.  Below it the tier all but never drops.
+    appears_at: Optional[float] = None
+    # Relative weight lost per difficulty, so lower tiers thin out far away
+    fade_per_difficulty: float = 0.0
 
 
+# Rarer items gain far more per level, so leveling a rare find from level 1
+# soon overtakes a well-leveled common one.  Tiers unlock by biome: rare in the
+# cave, epic in the graveyard, legendary in the lava fields.
 RARITY_DEFS: Dict[str, RarityDef] = {
-    "common": RarityDef("Common", 1.0, (200, 200, 200), 55),
-    "uncommon": RarityDef("Uncommon", 1.25, (80, 220, 80), 25),
-    "rare": RarityDef("Rare", 1.5, (80, 120, 255), 13),
-    "epic": RarityDef("Epic", 1.85, (180, 80, 255), 5),
-    "legendary": RarityDef("Legendary", 2.2, (255, 170, 40), 2),
+    "common": RarityDef("Common", 1.0, 1.0, (200, 200, 200), 60,
+                        fade_per_difficulty=2 * RARITY_FADE),
+    "uncommon": RarityDef("Uncommon", 1.25, 1.6, (80, 220, 80), 30,
+                          fade_per_difficulty=RARITY_FADE),
+    "rare": RarityDef("Rare", 1.5, 2.4, (80, 120, 255), 22, appears_at=2.5),
+    "epic": RarityDef("Epic", 1.85, 3.4, (180, 80, 255), 14, appears_at=4.5),
+    "legendary": RarityDef("Legendary", 2.2, 4.6, (255, 170, 40), 8, appears_at=6.5),
 }
 
 RARITY_ORDER = ["common", "uncommon", "rare", "epic", "legendary"]
 
 
+def rarity_weight(rdef: RarityDef, difficulty: float) -> float:
+    """Drop weight of a rarity tier at *difficulty*."""
+    w = rdef.base_weight * math.exp(-rdef.fade_per_difficulty * difficulty)
+    if rdef.appears_at is not None:
+        # Smooth unlock: ~0 well before appears_at, full weight well after
+        w /= 1 + math.exp(-(difficulty - rdef.appears_at) / RARITY_UNLOCK_WIDTH)
+    return w
+
+
 def roll_rarity(difficulty: float = 0.0) -> str:
-    """Roll a rarity id.  Higher difficulty shifts toward rarer tiers."""
-    weights: Dict[str, float] = {}
-    for rid, rdef in RARITY_DEFS.items():
-        w = rdef.base_weight
-        # Difficulty nudges higher rarities up
-        idx = RARITY_ORDER.index(rid)
-        w *= 1.0 + difficulty * 0.08 * idx
-        weights[rid] = max(0.1, w)
+    """Roll a rarity id.  Rarer tiers unlock with distance from the origin."""
+    weights = {rid: rarity_weight(rdef, difficulty) for rid, rdef in RARITY_DEFS.items()}
     total = sum(weights.values())
     r = random.random() * total
     cumulative = 0.0
@@ -627,12 +643,12 @@ class Item:
         return " ".join(parts)
 
     def stat(self, stat_name: str) -> float:
-        """Return the current value of *stat_name* with rarity and curse multipliers."""
+        """Current value of *stat_name*: rarity scales the base and (more) the per-level growth."""
         base = self.template.base_stats.get(stat_name, 0)
         growth = self.template.stat_growth.get(stat_name, 0)
-        value = base + growth * (self.level - 1)
-        # Rarity multiplier
-        value *= self.rarity_def.stat_multiplier
+        rdef = self.rarity_def
+        value = (base * rdef.stat_multiplier
+                 + growth * rdef.growth_multiplier * (self.level - 1))
         # Curse boost (kept when a curse lifts)
         if self.cursed or self.curse_lifted:
             value *= CURSE_STAT_MULTIPLIER

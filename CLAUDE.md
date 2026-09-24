@@ -79,7 +79,9 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 **Kill vs. removal**: `enemy.killed` (dead with health ≤ 0) is the only case that grants XP, drops and split children. An enemy removed with health left (an escaped goblin or an exploded Bomb Beetle) gives no reward, but still counts toward den and portal waves.
 
-**Difficulty scaling**: `difficulty_at(x, y)` returns `distance / DIFFICULTY_SCALE_DISTANCE` (1000). This scales enemy HP/damage/XP at spawn time and item rarity rolls.
+**Difficulty scaling**: `difficulty_at(x, y)` returns `distance / DIFFICULTY_SCALE_DISTANCE` (1000). This scales enemy HP/damage/XP at spawn time and item rarity rolls. Each rarity tier unlocks around its `RarityDef.appears_at` difficulty (rare in the cave, epic in the graveyard, legendary in the lava), while common and uncommon thin out with distance. So near the start almost everything is common or uncommon.
+
+**Item stats**: `Item.stat` = base × `stat_multiplier` + growth × `growth_multiplier` × (level − 1), both from the rarity. Growth rises much faster than the base (legendary 4.6× vs 2.2×), so leveling a rare find from level 1 soon overtakes a well-leveled common one.
 
 **XP and levels**: always grant XP through `GameView._gain_xp()`. It adds spendable `player.xp` and also advances the in-run level (`Player.add_level_xp`), so spending XP never loses levels. Level XP is divided by the distance XP multiplier, so level-up pacing is the same at any distance. Tune it with `LEVEL_BASE_XP` / `LEVEL_XP_GROWTH`. Each level-up queues a pick-1-of-3 perk overlay (`perk_choices`), which pauses the game and opens once no other overlay is up.
 

@@ -51,6 +51,9 @@ ELITE_SPLIT_SCALE = 0.4  # health/XP of copies spawned by the Splitting affix
 UNIQUE_COLOR = (255, 110, 60)  # name color for unique items
 UNIQUE_DROP_CHANCE_DEN = 0.25  # extra unique drop when a den is cleared
 UNIQUE_DROP_CHANCE_PORTAL = 0.5  # extra unique drop when a portal is cleared
+# Item rarity rolls (see RARITY_DEFS in items.py)
+RARITY_UNLOCK_WIDTH = 0.45  # how sharply a tier unlocks around its appears_at difficulty
+RARITY_FADE = 0.12  # per-difficulty weight loss of uncommon items (common: double)
 SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + distance)
 # Salvage picked-up items that are strictly worse than what fills every slot they fit
 AUTO_SALVAGE_DOWNGRADES = True
