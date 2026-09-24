@@ -40,6 +40,10 @@ class BiomeDef:
     enemy_weights: Dict[str, float] = field(default_factory=dict)
     # Hazard
     hazard: Optional[HazardDef] = None
+    # Boss: enemy template spawned once per run when the player is in this
+    # biome and at least boss_distance from the origin
+    boss: Optional[str] = None
+    boss_distance: float = 0.0
 
 
 BIOME_DEFS: Dict[str, BiomeDef] = {
@@ -50,6 +54,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
         ground_tint=(0, 0, 0, 0),
         enemy_weights={"slime": 1.5, "bat": 1.2, "skeleton": 0.8, "archer": 0.6,
                        "big_slime": 1.0},
+        boss="slime_king",
+        boss_distance=700,
     ),
     "forest": BiomeDef(
         name="Forest",
@@ -64,6 +70,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
             damage_per_second=15,
             speed_multiplier=0.7,
         ),
+        boss="alpha_boar",
+        boss_distance=1400,
     ),
     "cave": BiomeDef(
         name="Cave",
@@ -78,6 +86,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
             damage_per_second=12,
             speed_multiplier=0.6,
         ),
+        boss="brood_mother",
+        boss_distance=3000,
     ),
     "graveyard": BiomeDef(
         name="Graveyard",
@@ -92,6 +102,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
             damage_per_second=10,
             speed_multiplier=0.5,
         ),
+        boss="bone_lord",
+        boss_distance=5000,
     ),
     "lava": BiomeDef(
         name="Lava Wastes",
@@ -106,6 +118,8 @@ BIOME_DEFS: Dict[str, BiomeDef] = {
             damage_per_second=20,
             speed_multiplier=0.4,
         ),
+        boss="magma_titan",
+        boss_distance=7000,
     ),
 }
 

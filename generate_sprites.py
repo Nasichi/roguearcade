@@ -693,6 +693,155 @@ def make_treasure_goblin():
     save(c.render(pal, flat="YKtC", shadow=16), "treasure_goblin")
 
 
+# ── Biome bosses (48×48) ─────────────────────────────────────────────
+
+def make_slime_king():
+    pal = dict(SLIME_PALETTE, G=(84, 196, 88), g=(52, 140, 60), Y=(240, 196, 70),
+               R=(210, 50, 60), t=(250, 250, 240))
+    c = Canvas(48, 48)
+    c.ellipse((3, 13, 44, 44), "G")
+    c.ellipse((10, 30, 20, 39), "g")
+    c.ellipse((28, 32, 37, 40), "g")
+    # Crown
+    c.rect((14, 8, 33, 13), "Y")
+    c.sym(3, ["Y....", "YY...", "YYY..", "YYYY.", "YYYYY"])
+    c.px([(23, 10), (24, 10)], "R")
+    c.px([(16, 10), (31, 10)], "R")
+    # Angry face
+    c.sym(18, [
+        "KKK.......",        # 18 brows
+        "..KK......",        # 19
+        ".WWWW.....",        # 20
+        ".WWKK.....",        # 21
+        ".WWKK.....",        # 22
+        "..WW......",        # 23
+    ])
+    c.rect((16, 27, 31, 30), "K")
+    c.px([(18, 27), (21, 27), (24, 27), (27, 27), (29, 27)], "t")
+    c.px([(9, 18), (8, 19), (8, 20), (7, 22), (10, 17)], "L")
+    save(c.render(pal, flat="LWKtRY", shadow=40), "slime_king")
+
+
+def make_alpha_boar():
+    pal = {
+        "F": (120, 76, 50), "H": (120, 76, 50), "M": (60, 36, 28), "m": (230, 230, 220),
+        "L": (86, 54, 36), "l": (64, 40, 28), "N": (214, 140, 128), "n": (80, 36, 36),
+        "T": (252, 246, 226), "E": (255, 60, 30), "S": (200, 150, 130),
+    }
+    c = Canvas(48, 48)
+    c.rect((13, 34, 16, 43), "l")
+    c.rect((32, 34, 35, 43), "l")
+    for bx in range(6, 34, 4):
+        c.poly([(bx, 17), (bx + 3, 6 + (bx % 3)), (bx + 6, 17)], "M")
+    c.line([(10, 14), (30, 10)], "m")  # grey streak in the mane
+    c.ellipse((3, 13, 38, 40), "F")
+    c.rect((7, 34, 10, 43), "L")
+    c.rect((26, 34, 29, 43), "L")
+    c.line([(3, 18), (1, 14)], "M", width=2)
+    c.ellipse((27, 13, 44, 36), "H")
+    c.poly([(29, 15), (31, 5), (36, 13)], "M")
+    c.ellipse((38, 22, 46, 31), "N")
+    c.px([(41, 25), (44, 25)], "n")
+    c.poly([(37, 31), (35, 37), (38, 42), (39, 36), (40, 31)], "T")
+    c.px([(34, 19), (35, 19), (34, 20)], "E")
+    c.line([(30, 23), (34, 28)], "S")  # scar
+    save(c.render(pal, flat="EnTmS", shadow=40), "alpha_boar")
+
+
+def make_brood_mother():
+    pal = {
+        "S": (170, 50, 36), "s": (120, 30, 24), "H": (60, 30, 30), "L": (50, 28, 26),
+        "Y": (255, 214, 90), "E": (255, 240, 120), "M": (230, 220, 190),
+    }
+    c = Canvas(48, 48)
+    for a, b in (((16, 16), (5, 9)), ((15, 22), (2, 22)), ((16, 29), (4, 36)), ((18, 35), (8, 44))):
+        c.line([a, b], "L", width=2)
+        c.line([(47 - a[0], a[1]), (47 - b[0], b[1])], "L", width=2)
+    c.ellipse((9, 16, 38, 46), "S")
+    c.rect((23, 18, 24, 45), "s")
+    for box in ((13, 24, 19, 30), (28, 24, 34, 30), (15, 33, 21, 39), (26, 33, 32, 39)):
+        c.ellipse(box, "Y")
+    c.ellipse((14, 8, 33, 20), "S")
+    c.ellipse((17, 2, 30, 12), "H")
+    c.poly([(18, 3), (14, 0), (16, 5)], "M")
+    c.poly([(29, 3), (33, 0), (31, 5)], "M")
+    c.px([(20, 6), (21, 6), (26, 6), (27, 6)], "E")
+    save(c.render(pal, flat="EYs", shadow=40), "brood_mother")
+
+
+def make_bone_lord():
+    pal = dict(SKELETON_PALETTE, V=(90, 40, 120), v=(150, 90, 200), Y=(240, 196, 70),
+               P=(170, 100, 255))
+    c = Canvas(48, 48)
+    # Cape behind
+    c.poly([(12, 14), (35, 14), (41, 45), (6, 45)], "V")
+    c.poly([(16, 16), (31, 16), (33, 44), (14, 44)], "v")
+    c.sym(4, [
+        "WWWWWW",            # 4 skull
+        "WWWWWWWW",          # 5
+        "WWWWWWWWW",         # 6
+        "WWWDDDWWW",         # 7
+        "WWWDrDWWW",         # 8
+        "WWWWDWWWW",         # 9
+        "WWWWWWWD",          # 10
+        "WDWDWDW",           # 11
+        "WWWWW",             # 12
+        "W",                 # 13 neck
+        "AAWWWWWWW",         # 14 shoulders
+        "AA.WDDDDW",         # 15
+        "AA.WWWWWW",         # 16
+        "AA.WDDDDW",         # 17
+        "AA..WWWWW",         # 18
+        "AA...WDDW",         # 19
+        "AA...WWWW",         # 20
+        "AA.....WW",         # 21
+        "AA...WWWW",         # 22
+        ".....WWWW",         # 23
+        "......WW.",         # 24
+        "......WW.",         # 25
+        ".....WWWW",         # 26
+        "......WW.",         # 27
+        "......WW.",         # 28
+        ".....WWW.",         # 29
+    ], )
+    # Crown
+    c.rect((17, 2, 30, 4), "Y")
+    c.px([(17, 0), (17, 1), (21, 0), (21, 1), (26, 0), (26, 1), (30, 0), (30, 1)], "Y")
+    # Staff in the right hand with a glowing gem
+    c.rect((40, 6, 41, 40), "M")
+    c.ellipse((37, 2, 44, 9), "P")
+    save(c.render(pal, flat="DrP", shadow=36), "bone_lord")
+
+
+def make_magma_titan():
+    pal = {
+        "R": (80, 50, 44), "B": (68, 42, 38), "A": (84, 54, 46), "F": (96, 60, 50),
+        "H": (60, 40, 36), "L": (255, 118, 26), "C": (255, 226, 120), "E": (255, 236, 110),
+    }
+    c = Canvas(48, 48)
+    c.rect((13, 36, 20, 46), "B")
+    c.rect((27, 36, 34, 46), "B")
+    c.poly([(8, 16), (16, 8), (31, 8), (39, 16), (37, 37), (10, 37)], "B")
+    c.ellipse((1, 13, 13, 27), "A")
+    c.ellipse((34, 13, 46, 27), "A")
+    c.rect((2, 24, 9, 36), "A")
+    c.rect((38, 24, 45, 36), "A")
+    c.ellipse((0, 34, 11, 44), "F")
+    c.ellipse((36, 34, 47, 44), "F")
+    c.ellipse((16, 1, 31, 14), "H")
+    c.poly([(16, 5), (10, 0), (15, 2)], "R")
+    c.poly([(31, 5), (37, 0), (32, 2)], "R")
+    c.px([(19, 7), (20, 7), (27, 7), (28, 7)], "E")
+    c.line([(14, 14), (19, 22), (16, 30), (20, 35)], "L", width=2)
+    c.line([(33, 14), (29, 20), (32, 27), (28, 35)], "L", width=2)
+    c.line([(4, 17), (8, 22)], "L")
+    c.line([(43, 17), (39, 22)], "L")
+    c.px([(4, 38), (6, 40), (41, 38), (43, 40), (16, 42), (30, 42)], "L")
+    c.ellipse((19, 17, 28, 26), "L")
+    c.ellipse((21, 19, 26, 24), "C")
+    save(c.render(pal, flat="LCE", shadow=42), "magma_titan")
+
+
 # Shared sword palette (swing sprite + inventory icon)
 SWORD_PALETTE = {
     "O": (28, 28, 40),      # outline
@@ -1308,6 +1457,11 @@ if __name__ == "__main__":
     make_wraith()
     make_magma_elemental()
     make_treasure_goblin()
+    make_slime_king()
+    make_alpha_boar()
+    make_brood_mother()
+    make_bone_lord()
+    make_magma_titan()
     make_sword_blade()
     make_item_sword()
     make_item_helmet()

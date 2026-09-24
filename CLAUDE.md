@@ -55,7 +55,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 - **`ui_text.py`** — `draw_text`, a cached drop-in for `arcade.draw_text` (which lays text out again on every call and was the biggest per-frame cost). Use it for all UI text.
 - **`player.py`** — Player entity: position, stats (derived from equipment), movement, attack initiation, damage, drawing with equipment overlay.
 - **`enemies.py`** — Enemy templates (data-driven registry), Enemy class, Projectile class, spawner, difficulty scaling. Add new enemies by adding to `ENEMY_TEMPLATES`. Templates also set spawn weight, biome exclusivity, splitting, a frontal shield, and a ground trail. `Enemy.update()` returns whatever the enemy produced that frame (projectiles, explosions, ground patches), and `GameView._add_world_object()` adds them to the world.
-- **`behaviors.py`** — `BEHAVIORS` registry (chase, kite, flee, charge, orbit, bomber, phase). A template picks one by name, with optional `behavior_params`. Behaviors move through `enemy.move()` and shoot through `enemy.try_shoot()`, so statuses apply automatically. Per-enemy state lives in `enemy.ai_state`.
+- **`behaviors.py`** — `BEHAVIORS` registry (chase, kite, flee, charge, orbit, bomber, phase, boss). A template picks one by name, with optional `behavior_params`. Behaviors move through `enemy.move()` and shoot through `enemy.try_shoot()`, so statuses apply automatically. Per-enemy state lives in `enemy.ai_state`.
 - **`status.py`** — `STATUS_DEFS` for enemy statuses (burn, poison, slow, freeze, stun, vulnerable). What `potency` means depends on each status's flags. Applied with `Enemy.apply_status()`.
 - **`affixes.py`** — `AFFIX_DEFS` for elite enemies (Vampiric, Hasted, Frost Aura, Splitting, Reflective). `spawn_enemies` calls `roll_affixes(difficulty)` for natural spawns only. Elite tuning lives in `constants.py` (`ELITE_*`).
 - **`areas.py`** — `Explosion` (damages the player and all enemies once, when added) and `GroundPatch` (a lingering area that ticks damage like a hazard), plus `TrailDef` for enemies that leave patches behind.
@@ -89,7 +89,7 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 
 **Stat composition**: `Player.stat(name, base)` = (base + `Equipment.total_stat(name)` + additive effects) × multiplicative effects. `total_stat` sums item stats from non-sword slots only. The sword's base damage, range and arc come from `SwordUpgrades.stat_value()`.
 
-**Enemy spawning**: `choose_template` weights each template by `spawn_weight` (base + per_difficulty × difficulty), multiplied by the biome's `enemy_weights`. A `biome_exclusive` enemy (a biome's signature enemy) spawns only in biomes that list it. A template with spawn weight (0, 0), like the treasure goblin, never spawns naturally.
+**Enemy spawning**: `choose_template` weights each template by `spawn_weight` (base + per_difficulty × difficulty), multiplied by the biome's `enemy_weights`. A `biome_exclusive` enemy (a biome's signature enemy) spawns only in biomes that list it. A template with spawn weight (0, 0), like the treasure goblin or a boss, never spawns naturally.
 
 **Kill vs. removal**: `enemy.killed` (dead with health ≤ 0) is the only case that grants XP, drops and split children. An enemy removed with health left (an escaped goblin or an exploded Bomb Beetle) gives no reward, but still counts toward den and portal waves.
 
@@ -108,6 +108,8 @@ The window runs at `TARGET_FPS` (240). `run.py` turns off pyglet's per-call Open
 ### World events system
 
 World events (blood moon, treasure goblin, portal) are managed by timers and state on `GameView`. Each has spawn chance per tick, cooldown timers, and cleanup logic. They integrate with the existing spawn/death/pickup systems.
+
+**Biome bosses**: each `BiomeDef` names a `boss` template and a `boss_distance`. `GameView._update_bosses` spawns it once per run, ahead of the player, when the player is in that biome and at least that far out. Only one boss is alive at a time (`active_boss`, with a top-of-screen bar from `boss_ui.py`). Boss templates set `boss=True`, which means they never despawn and ignore knockback, and use the `boss` behavior. That behavior cycles through telegraphed `attacks` (slam, radial, volley, summon, charge) from `behavior_params` and attacks faster below `enrage_at` health. Slams show their blast area while telegraphing. Summoned minions come out of `Enemy.update` like other world objects and are added after the enemy loop (`pending_spawns`). A killed boss drops a guaranteed unique plus two items (`_boss_defeated`).
 
 ### Sprite system
 

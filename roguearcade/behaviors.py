@@ -136,6 +136,75 @@ def _phase(enemy: "Enemy", dt: float, dx: float, dy: float, dist: float) -> None
         enemy.move(dx, dy, dt, speed_mult=mult)
 
 
+def _boss(enemy: "Enemy", dt: float, dx: float, dy: float, dist: float) -> None:
+    """Chase the player and cycle through telegraphed attacks.
+
+    Params: ``interval`` (seconds between attacks), ``enrage_at`` (health
+    fraction, default 0.5; below it attacks come ``enrage_mult`` (0.65) times
+    as often) and ``attacks``: a list of dicts with a ``type`` and a
+    ``windup`` (telegraph time):
+
+    * ``slam``: ``radius``, ``damage_mult`` – a blast around the boss
+    * ``radial``: ``count``, ``speed`` – projectiles in a ring
+    * ``volley``: ``count``, ``spread`` (radians), ``speed`` – aimed shots
+    * ``summon``: ``template``, ``count`` – minions around the boss
+    * ``charge``: ``dash_time``, ``dash_speed_mult`` – dash at the player
+    """
+    p = enemy.behavior_params
+    st = enemy.ai_state
+    phase = st.get("phase", "chase")
+    st["timer"] = st.get("timer", p.get("interval", 3.0)) - dt
+
+    if phase == "chase":
+        enemy.move(dx, dy, dt)
+        if st["timer"] <= 0 and not enemy.disarmed:
+            attack = p["attacks"][st.get("next", 0) % len(p["attacks"])]
+            st.update(phase="windup", timer=attack.get("windup", 0.6), attack=attack,
+                      telegraph_radius=attack.get("radius", 0) if attack["type"] == "slam" else 0)
+    elif phase == "windup":
+        if st["timer"] <= 0:
+            st["next"] = st.get("next", 0) + 1
+            st["telegraph_radius"] = 0
+            _boss_attack(enemy, st["attack"], dx, dy)
+            if st["attack"]["type"] == "charge":
+                st.update(phase="dash", timer=st["attack"].get("dash_time", 0.6),
+                          dir=(dx, dy))
+            else:
+                _boss_rest(enemy, st)
+    elif phase == "dash":
+        ddx, ddy = st["dir"]
+        enemy.move(ddx, ddy, dt, speed_mult=st["attack"].get("dash_speed_mult", 3.5))
+        if st["timer"] <= 0:
+            _boss_rest(enemy, st)
+    enemy.telegraphing = st.get("phase", "chase") == "windup"
+
+
+def _boss_rest(enemy: "Enemy", st: dict) -> None:
+    """Back to chasing until the next attack (sooner once enraged)."""
+    p = enemy.behavior_params
+    interval = p.get("interval", 3.0)
+    if enemy.health < enemy.max_health * p.get("enrage_at", 0.5):
+        interval *= p.get("enrage_mult", 0.65)
+    st.update(phase="chase", timer=interval)
+
+
+def _boss_attack(enemy: "Enemy", attack: dict, dx: float, dy: float) -> None:
+    kind = attack["type"]
+    aim = math.atan2(dy, dx)
+    if kind == "slam":
+        enemy.slam(attack["radius"], enemy.damage * attack.get("damage_mult", 1.0))
+    elif kind == "radial":
+        count = attack["count"]
+        for i in range(count):
+            enemy.fire(aim + 2 * math.pi * i / count, attack["speed"])
+    elif kind == "volley":
+        count, spread = attack["count"], attack.get("spread", 0.5)
+        for i in range(count):
+            enemy.fire(aim + (i - (count - 1) / 2) * spread / max(1, count - 1), attack["speed"])
+    elif kind == "summon":
+        enemy.summon(attack["template"], attack["count"])
+
+
 # Add new behaviors here to extend the system
 BEHAVIORS: Dict[str, BehaviorDef] = {
     "chase": BehaviorDef(_chase),
@@ -145,4 +214,5 @@ BEHAVIORS: Dict[str, BehaviorDef] = {
     "orbit": BehaviorDef(_orbit, melee=False),
     "bomber": BehaviorDef(_bomber, melee=False),
     "phase": BehaviorDef(_phase),
+    "boss": BehaviorDef(_boss),
 }

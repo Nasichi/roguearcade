@@ -11,8 +11,10 @@ import arcade.key as keys
 
 from roguearcade.areas import Beam, Explosion, GroundPatch
 from roguearcade.biomes import (
+    BIOME_DEFS,
     HAZARD_RADIUS,
     biome_at,
+    biome_id_at,
     get_visible_hazards,
     player_hazard,
 )
@@ -62,6 +64,7 @@ from roguearcade.ui_text import draw_text
 from roguearcade.abilities import ABILITY_DEFS
 from roguearcade.ability_ui import bar_width, draw_ability_bar
 from roguearcade.levelup_ui import draw_level_up
+from roguearcade.boss_ui import draw_boss_bar
 from roguearcade.forge_ui import draw_forge, forge_items
 from roguearcade.landmarks import (
     Landmark,
@@ -335,6 +338,12 @@ class GameView(arcade.View):
 
         # Treasure goblin (spawned via chance in spawn cycle)
         self.treasure_goblin: Optional[Enemy] = None
+
+        # Biome bosses: one per biome per run (see BiomeDef.boss)
+        self.bosses_spawned: set = set()
+        self.active_boss: Optional[Enemy] = None
+        # Enemies summoned during the enemy update, added after the loop
+        self.pending_spawns: List[Enemy] = []
 
         # Portal event
         self.portal: Optional[_Portal] = None
@@ -771,6 +780,7 @@ class GameView(arcade.View):
         # --- World events ---
         self._update_blood_moon(dt)
         self._update_portal(dt)
+        self._update_bosses()
 
         # Spawn / despawn enemies (biome-aware)
         current_biome = biome_at(self.player.x, self.player.y)
@@ -809,6 +819,10 @@ class GameView(arcade.View):
             if enemy.can_melee(self.player.x, self.player.y, self.player.radius):
                 dmg_taken = self.player.take_damage(enemy.damage, attacker=enemy)
                 enemy.on_damaged_player(dmg_taken)
+
+        # Enemies summoned this frame (boss minions) join after the loop
+        self.enemies.extend(self.pending_spawns)
+        self.pending_spawns = []
 
         # Allies fight nearby enemies
         self._update_allies(dt)
@@ -862,6 +876,8 @@ class GameView(arcade.View):
                 # Treasure goblin killed — drops a shower of items
                 if is_goblin:
                     self._drop_treasure_goblin_loot(enemy)
+                elif enemy.template.boss:
+                    self._boss_defeated(enemy)
                 else:
                     self._try_drop_item(enemy, guaranteed=enemy.is_elite)
                 spawned.extend(enemy.split_children())
@@ -961,6 +977,8 @@ class GameView(arcade.View):
             self.fx.append(obj)
         elif isinstance(obj, Enemy) and obj.ally:
             self.allies.append(obj)
+        elif isinstance(obj, Enemy):
+            self.pending_spawns.append(obj)
 
     def _update_allies(self, dt: float) -> None:
         """Allies chase the nearest hostile enemy (or follow the player) and hit it."""
@@ -1251,6 +1269,37 @@ class GameView(arcade.View):
             oy = enemy.y + math.sin(offset_angle) * random.uniform(15, 40)
             self.item_drops.append(_ItemDrop(ox, oy, item))
         self.notify("Treasure Goblin slain! Loot everywhere!")
+
+    def _update_bosses(self) -> None:
+        """Spawn the current biome's boss once the player is far enough in."""
+        if self.active_boss is not None:
+            if self.active_boss not in self.enemies:
+                self.active_boss = None  # killed (rewards handled in death cleanup)
+            return
+        px, py = self.player.x, self.player.y
+        biome_id = biome_id_at(px, py)
+        biome = BIOME_DEFS[biome_id]
+        if (biome.boss is None or biome_id in self.bosses_spawned
+                or math.hypot(px, py) < biome.boss_distance):
+            return
+        self.bosses_spawned.add(biome_id)
+        # Spawn ahead of the player (further from the origin)
+        angle = math.atan2(py, px) + random.uniform(-0.6, 0.6)
+        bx, by = px + math.cos(angle) * 550, py + math.sin(angle) * 550
+        boss = Enemy(biome.boss, bx, by, difficulty_at(bx, by))
+        self.enemies.append(boss)
+        self.active_boss = boss
+        audio.play("boss_roar")
+        self.notify(f"{boss.name} approaches!")
+
+    def _boss_defeated(self, boss: Enemy) -> None:
+        """A boss always drops a unique and two good items."""
+        if boss is self.active_boss:
+            self.active_boss = None
+        self.drop_unique(boss.x, boss.y, 1.0)
+        self.drop_loot(boss.x, boss.y, 2, rarity_bonus=2)
+        audio.play("boss_death")
+        self.notify(f"{boss.name} defeated!")
 
     def _spawn_portal(self) -> None:
         """Spawn a portal event near the player."""
@@ -1641,6 +1690,8 @@ class GameView(arcade.View):
 
         hotbar_left = self._draw_hotbar()
         draw_ability_bar(self.player, self.clicks, hotbar_left - 30 - bar_width(), 16)
+        if self.active_boss is not None and self.active_boss.alive:
+            draw_boss_bar(self.active_boss)
         self._draw_buffs()
 
         draw_button(self.clicks, SCREEN_WIDTH - 190, SCREEN_WIDTH - pad, pad, pad + 36,

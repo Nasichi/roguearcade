@@ -231,6 +231,79 @@ ENEMY_TEMPLATES: Dict[str, EnemyTemplate] = {
         trail=TrailDef(interval=0.35, radius=34, dps_pct=0.6, lifetime=3.0,
                        color=(255, 90, 20)),
     ),
+    # --- Biome bosses (spawned by GameView at BiomeDef.boss_distance) ---
+    "slime_king": EnemyTemplate(
+        name="Slime King",
+        color=(90, 210, 90),
+        sprite_name="slime_king",
+        radius=62, attack_range=70,
+        base_health=400, base_damage=12, speed=70, base_xp=150,
+        behavior="boss",
+        behavior_params={"interval": 3.0, "attacks": [
+            {"type": "slam", "radius": 170, "damage_mult": 1.5, "windup": 0.9},
+            {"type": "summon", "template": "slime", "count": 3, "windup": 0.5},
+        ]},
+        splits_into="big_slime", split_count=(3, 3),
+        boss=True,
+    ),
+    "alpha_boar": EnemyTemplate(
+        name="Alpha Boar",
+        color=(160, 100, 60),
+        sprite_name="alpha_boar",
+        radius=56, attack_range=64,
+        base_health=600, base_damage=16, speed=120, base_xp=250,
+        behavior="boss",
+        behavior_params={"interval": 2.5, "attacks": [
+            {"type": "charge", "windup": 0.7, "dash_time": 0.7, "dash_speed_mult": 4.0},
+            {"type": "slam", "radius": 150, "damage_mult": 1.2, "windup": 0.6},
+            {"type": "summon", "template": "boar", "count": 2, "windup": 0.5},
+        ]},
+        boss=True,
+    ),
+    "brood_mother": EnemyTemplate(
+        name="Brood Mother",
+        color=(200, 70, 40),
+        sprite_name="brood_mother",
+        radius=62, attack_range=70,
+        base_health=900, base_damage=18, speed=80, base_xp=400,
+        behavior="boss",
+        behavior_params={"interval": 3.0, "attacks": [
+            {"type": "summon", "template": "bomb_beetle", "count": 4, "windup": 0.6},
+            {"type": "radial", "count": 12, "speed": 260, "windup": 0.6},
+            {"type": "slam", "radius": 160, "damage_mult": 1.3, "windup": 0.8},
+        ]},
+        boss=True,
+    ),
+    "bone_lord": EnemyTemplate(
+        name="Bone Lord",
+        color=(200, 190, 230),
+        sprite_name="bone_lord",
+        radius=56, attack_range=64,
+        base_health=1300, base_damage=20, speed=85, base_xp=600,
+        behavior="boss",
+        behavior_params={"interval": 2.6, "attacks": [
+            {"type": "volley", "count": 5, "spread": 0.6, "speed": 320, "windup": 0.5},
+            {"type": "summon", "template": "skeleton", "count": 3, "windup": 0.6},
+            {"type": "radial", "count": 16, "speed": 280, "windup": 0.7},
+        ]},
+        boss=True,
+    ),
+    "magma_titan": EnemyTemplate(
+        name="Magma Titan",
+        color=(240, 100, 30),
+        sprite_name="magma_titan",
+        radius=70, attack_range=78,
+        base_health=2000, base_damage=24, speed=70, base_xp=900,
+        behavior="boss",
+        behavior_params={"interval": 2.8, "attacks": [
+            {"type": "slam", "radius": 220, "damage_mult": 1.6, "windup": 1.0},
+            {"type": "radial", "count": 20, "speed": 260, "windup": 0.8},
+            {"type": "volley", "count": 5, "spread": 0.5, "speed": 340, "windup": 0.5},
+        ]},
+        trail=TrailDef(interval=0.3, radius=50, dps_pct=0.5, lifetime=3.5,
+                       color=(255, 90, 20)),
+        boss=True,
+    ),
 }
 
 
@@ -550,6 +623,25 @@ class Enemy:
         self._outbox.append(Explosion(self.x, self.y, radius, damage))
         self.alive = False
 
+    # Boss attacks (see behaviors._boss)
+
+    def slam(self, radius: float, damage: float) -> None:
+        """Blast around the enemy that hurts only the player."""
+        self._outbox.append(Explosion(self.x, self.y, radius, damage, color=self.color,
+                                      hurts_enemies=False))
+
+    def fire(self, angle: float, speed: float) -> None:
+        """Fire a projectile at *angle*, ignoring the attack cooldown."""
+        self._outbox.append(Projectile(self.x, self.y, angle, speed, self.damage, owner=self))
+
+    def summon(self, template_id: str, count: int) -> None:
+        """Spawn *count* hostile enemies of *template_id* around this one."""
+        for i in range(count):
+            a = 2 * math.pi * i / count + random.uniform(-0.3, 0.3)
+            d = self.radius + 40
+            self._outbox.append(Enemy(template_id, self.x + math.cos(a) * d,
+                                      self.y + math.sin(a) * d, self.difficulty))
+
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
@@ -652,9 +744,14 @@ class Enemy:
         if self.statuses:
             first = next(iter(self.statuses.values()))
             arcade.draw_circle_filled(self.x, self.y, self.radius, (*first.defn.color, 70))
-        # Telegraph ring before a big attack
-        if self.telegraphing and int(self.ai_state.get("timer", 0) * 12) % 2 == 0:
-            arcade.draw_circle_outline(self.x, self.y, self.radius + 8, (255, 255, 255), 3)
+        # Telegraph ring before a big attack; slams also show their blast area
+        if self.telegraphing:
+            if int(self.ai_state.get("timer", 0) * 12) % 2 == 0:
+                arcade.draw_circle_outline(self.x, self.y, self.radius + 8, (255, 255, 255), 3)
+            danger = self.ai_state.get("telegraph_radius", 0)
+            if danger:
+                arcade.draw_circle_filled(self.x, self.y, danger, (255, 60, 40, 40))
+                arcade.draw_circle_outline(self.x, self.y, danger, (255, 80, 60, 200), 3)
         # Shield arc
         arc = self.template.shield_arc
         if arc > 0:
@@ -776,9 +873,9 @@ def spawn_enemies(
 
 
 def despawn_far_enemies(enemies: List[Enemy], player_x: float, player_y: float) -> None:
-    """Remove enemies too far from the player."""
+    """Remove enemies too far from the player (bosses stay)."""
     enemies[:] = [
         e
         for e in enemies
-        if math.hypot(e.x - player_x, e.y - player_y) < ENEMY_DESPAWN_DISTANCE
+        if e.template.boss or math.hypot(e.x - player_x, e.y - player_y) < ENEMY_DESPAWN_DISTANCE
     ]
