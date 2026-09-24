@@ -19,6 +19,7 @@ from roguearcade.biomes import (
 )
 from roguearcade.constants import (
     AUTO_SALVAGE_DOWNGRADES,
+    AUTO_SALVAGE_LOWER_RARITY,
     BULK_UPGRADE_LEVELS,
     BLOOD_MOON_DURATION,
     BLOOD_MOON_INTERVAL,
@@ -703,15 +704,24 @@ class GameView(arcade.View):
             self._pick_level_choice(self.level_selected)
 
     def _should_auto_salvage(self, item: Item) -> bool:
-        """True if *item* is strictly worse than the gear in every slot it fits.
+        """True if picking up *item* should salvage it without asking.
 
-        Items rarer than anything they could replace are never auto-salvaged:
-        leveling them up may still be worth it.
+        Only when every slot it fits is taken, and either:
+
+        * it is of lower rarity than the item in every one of those slots
+          (rarer items scale far better with level; uniques are exempt), or
+        * it is strictly worse than the gear there (a DOWNGRADE) and not rarer
+          than any of it (a rarer item may still be worth leveling up).
         """
+        equipped = [self.equipment.slots[s] for s in self.equipment.slots_for(item)]
+        if any(cur is None for cur in equipped):
+            return False
+        if (AUTO_SALVAGE_LOWER_RARITY and not item.is_unique
+                and all(item.rarity_rank < cur.rarity_rank for cur in equipped)):
+            return True
         if not AUTO_SALVAGE_DOWNGRADES:
             return False
-        equipped = [self.equipment.slots[s] for s in self.equipment.slots_for(item)]
-        if any(cur is None or item.rarity_rank > cur.rarity_rank for cur in equipped):
+        if any(item.rarity_rank > cur.rarity_rank for cur in equipped):
             return False
         return best_comparison(self.player, item).verdict == DOWNGRADE
 

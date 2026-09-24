@@ -72,6 +72,8 @@ SALVAGE_BASE_XP = 15  # XP per level for salvaging an item (scaled by rarity + d
 # Salvage picked-up items that are strictly worse than what fills every slot they fit
 # (never ones rarer than an item they could replace)
 AUTO_SALVAGE_DOWNGRADES = True
+# Salvage picked-up items of lower rarity than what fills every slot they fit (not uniques)
+AUTO_SALVAGE_LOWER_RARITY = True
 PICKUP_RADIUS = 24  # base pickup reach beyond the player's radius
 
 # In-run leveling (see perks.py): level N -> N+1 costs BASE * GROWTH^(N-1) level XP.
